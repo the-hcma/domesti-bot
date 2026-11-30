@@ -22,7 +22,14 @@ from app.api.schemas import (
     UsersInsideGeofenceForSCondition,
     UsersOutsideGeofenceForSCondition,
 )
-from app.device_enums import DeviceConditionState, DeviceFamilyId, RuleDeviceActionType, RuleTrigger
+from app.device_enums import (
+    DeviceConditionState,
+    DeviceFamilyId,
+    RuleActionSkipReason,
+    RuleDeviceActionType,
+    RuleEvaluationOutcome,
+    RuleTrigger,
+)
 from app.domesti_bot_cli import DeviceManagersState
 from app.kasa_device_manager import KasaDeviceManager
 from app.location_history_retention import default_location_history_retention
@@ -32,6 +39,7 @@ from app.rule_actions import (
     RuleDeviceDispatchResult,
     RuleNotificationEmailOutcome,
 )
+from app.rule_device_action_outcome import RuleDeviceActionOutcome
 from app.rule_evaluator import (
     GeofenceTransition,
     RuleEvaluator,
@@ -1555,6 +1563,107 @@ async def test_rule_evaluator_records_fire_when_email_sent_despite_action_errors
         )
     ]
     assert len(fired_logs) == 1
+
+
+async def test_rule_evaluator_records_visitor_mode_skip_beside_the_fire(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    bundle = tmp_path / "rules.json"
+    db = tmp_path / "discovery.sqlite"
+    notify_rule = _arrive_home_rule(cooldown_s=300).model_copy(
+        update={
+            "device_actions": [
+                RuleDeviceActionOut(
+                    family_id=DeviceFamilyId.KASA,
+                    device_id="Front door lights",
+                    action=RuleDeviceActionType.TURN_ON,
+                ),
+            ],
+            "notification_emails": ["ops@example.com"],
+            "notify_on_fire": True,
+        },
+    )
+    _write_bundle(bundle, notify_rule)
+    monkeypatch.setenv("DOMESTI_AUTOMATION_RULES_FILE", str(bundle))
+
+    device = _FakeKasa("192.168.1.20", "Front door lights")
+    clock = {"now": 1_700_000_000.0}
+    _seed_presence_db(
+        db,
+        user_id="henrique",
+        lat=44.0,
+        lon=-73.0,
+        fix_at=clock["now"] - 400.0,
+        reported_at=clock["now"] - 400.0,
+    )
+    evaluator = RuleEvaluator(
+        cache_path=db,
+        device_state_getter=lambda: DeviceManagersState(
+            kasa_mgr=_kasa_mgr([device]),
+            sonos_mgr=None,
+            tailwind_mgr=None,
+            androidtv_mgr=None,
+            ep1_mgr=None,
+            vizio_mgr=None,
+            cache_path=db,
+            args=argparse.Namespace(),
+        ),
+        now_fn=lambda: clock["now"],
+    )
+    clock["now"] += 60.0
+    upsert_user_location(
+        db,
+        UserLocationRecord(
+            user_id="henrique",
+            lat=41.194085,
+            lon=-73.888365,
+            accuracy_m=20,
+            fix_at=clock["now"],
+            reported_at=clock["now"],
+            source="test",
+        ),
+        retention=default_location_history_retention(),
+    )
+    with (
+        patch(
+            "app.rule_evaluator.dispatch_rule_device_actions",
+            return_value=RuleDeviceDispatchResult(
+                action_outcomes=(
+                    RuleDeviceActionOutcome(
+                        action=RuleDeviceActionType.TURN_OFF,
+                        after_state="on",
+                        before_state="on",
+                        completed_at=clock["now"],
+                        device_id="aa:bb:cc:dd:ee:01",
+                        display_name="Front door lights",
+                        error=None,
+                        family_id=DeviceFamilyId.KASA,
+                        probable=False,
+                        skipped_reason=RuleActionSkipReason.VISITOR_MODE,
+                        succeeded=False,
+                    ),
+                ),
+                errors=(),
+                probable_successes=(),
+            ),
+        ),
+        patch(
+            "app.rule_evaluator.send_rule_notification_email",
+            return_value=RuleNotificationEmailOutcome.sent_to(["ops@example.com"]),
+        ),
+        patch("app.rule_evaluator._LOGGER.info"),
+        patch("app.rule_evaluator._LOGGER.warning"),
+    ):
+        await evaluator.on_location_update("henrique")
+
+    fire_state = evaluator.fire_state_for_rule("arrive-home")
+    assert fire_state.last_fired_at == clock["now"]
+    assert fire_state.last_outcome == RuleEvaluationOutcome.FIRED.value
+    assert fire_state.last_skip_reason == RuleActionSkipReason.VISITOR_MODE.value
+    assert fire_state.last_skip_detail is not None
+    assert "Front door lights" in fire_state.last_skip_detail
+    assert fire_state.last_error is None
 
 
 def _away_shutdown_rule(*, cooldown_s: int) -> RuleOut:

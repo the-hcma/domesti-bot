@@ -161,6 +161,12 @@ export interface UIStateOut {
   families: UIFamilyOut[];
   operator_alert?: UIOperatorAlertOut | null;
   presence_notices?: UIPresenceNoticeOut[];
+  visitor_mode?: UIVisitorModeOut;
+}
+
+export interface UIVisitorModeOut {
+  enabled: boolean;
+  protected_device_count: number;
 }
 
 export interface UIBulkActionOut {
@@ -915,6 +921,31 @@ export interface VacationModeTestEmailOut {
   ok: boolean;
 }
 
+export interface VisitorModeDeviceOut {
+  available: boolean;
+  compact_icon: string | null;
+  family_id: string | null;
+  id: string;
+  is_light: boolean;
+  is_new: boolean;
+  kind: string | null;
+  label: string;
+  selected: boolean;
+}
+
+export interface VisitorModeSettingsIn {
+  enabled?: boolean;
+  selected_device_ids?: string[];
+}
+
+export interface VisitorModeSettingsOut {
+  devices: VisitorModeDeviceOut[];
+  enabled: boolean;
+  protected_device_count: number;
+  selection_saved: boolean;
+  updated_at: string | null;
+}
+
 export interface GeofenceOut {
   geofence_id: string;
   label: string;
@@ -999,6 +1030,8 @@ export interface RuleStatusSummaryOut {
   conditions: RuleConditionStatusOut[];
   last_fired_at: string | null;
   last_error: string | null;
+  last_skip_detail?: string | null;
+  last_skip_reason?: string | null;
   next_evaluate_at: string | null;
   scheduled_detail: string | null;
   reference_issues: RuleReferenceIssueOut[];

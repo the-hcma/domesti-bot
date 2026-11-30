@@ -70,6 +70,7 @@ from app.device_enums import (
     DeviceConditionState,
     DeviceFamilyId,
     Ep1ReadingMetric,
+    RuleActionSkipReason,
     RuleEvaluationCause,
     RuleEvaluationOutcome,
     RuleTrigger,
@@ -178,6 +179,7 @@ from app.time_display import format_local_with_utc
 from app.together_tracker import TogetherKey, TogetherTracker, format_together_event
 from app.users_together import STATIONARY_REPORT_WINDOW_S, TogetherParams, UnknownReason
 from app.vacation_mode import tick_vacation_mode
+from app.visitor_mode import visitor_skip_status_detail
 from app.wifi_home_presence import (
     history_row_geofence_inside,
     wifi_home_geofence_ids,
@@ -1614,8 +1616,13 @@ class RuleEvaluator:
         runtime.last_fired_at = fire_at
         runtime.last_evaluated_at = fire_at
         runtime.last_outcome = RuleEvaluationOutcome.FIRED.value
-        runtime.last_skip_detail = None
-        runtime.last_skip_reason = None
+        # A fire can still carry skipped device actions (visitor mode keeps selected devices on): the outcome
+        # stays "fired" so cooldowns and dwell episodes are consumed once, and the skip is shown beside it.
+        visitor_skip_detail = visitor_skip_status_detail(dispatch_result.action_outcomes)
+        runtime.last_skip_detail = (
+            visitor_skip_detail[:_LAST_SKIP_DETAIL_MAX_CHARS] if visitor_skip_detail is not None else None
+        )
+        runtime.last_skip_reason = RuleActionSkipReason.VISITOR_MODE.value if visitor_skip_detail is not None else None
         if fire_source in ("device_state", "dwell_satisfied", "eligibility", "scheduled") and _rule_has_dwell_condition(
             rule
         ):

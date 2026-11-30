@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import time
 from datetime import UTC, datetime
 from http import HTTPStatus
@@ -17,6 +18,7 @@ from app.api.schemas import (
     RulesValidationOut,
     SettingsLocationIn,
     SettingsLocationOut,
+    UIDeviceOut,
     UserHomeWifiIn,
     UserHouseholdIn,
     UserLocationOut,
@@ -26,8 +28,11 @@ from app.api.schemas import (
     VacationModeSettingsStatusOut,
     VacationModeTestEmailIn,
     VacationModeTestEmailOut,
+    VisitorModeSettingsIn,
+    VisitorModeSettingsOut,
 )
 from app.api.settings_routes import discovery_cache_path_from_request
+from app.api.ui_state import build_ui_state
 from app.automation_rules_loader import (
     AutomationRulesLoadError,
     list_automation_rules,
@@ -61,10 +66,14 @@ from app.vacation_mode import (
     send_vacation_mode_transition_email,
 )
 from app.vacation_mode_store import load_vacation_mode_state
+from app.visitor_mode import build_visitor_mode_settings, save_visitor_mode_update
+from app.visitor_mode_store import VisitorModeStateRecord, load_visitor_mode_state
 from app.wifi_home_presence import (
     effective_geofence_ids_containing_location,
     geofence_presence_accuracy_limit_m,
 )
+
+_LOGGER = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/v1/rules", tags=["rules"])
 
@@ -284,6 +293,34 @@ async def post_rules_settings_vacation_mode_test(
     )
 
 
+@router.get(
+    "/settings/visitor-mode",
+    response_model=VisitorModeSettingsOut,
+)
+async def get_rules_settings_visitor_mode(request: Request) -> VisitorModeSettingsOut:
+    """Return the visitor mode switch, the effective selection and the device checklist."""
+    return _visitor_mode_settings(request)
+
+
+@router.put(
+    "/settings/visitor-mode",
+    response_model=VisitorModeSettingsOut,
+)
+async def put_rules_settings_visitor_mode(
+    body: VisitorModeSettingsIn,
+    request: Request,
+) -> VisitorModeSettingsOut:
+    """Turn visitor mode on or off and/or save which devices automations must not turn off."""
+    cache_path = _require_discovery_cache(request)
+    save_visitor_mode_update(cache_path, body, _visitor_mode_roster())
+    _LOGGER.info(
+        "[visitor-mode] updated enabled=%s selected_device_count=%s",
+        "unchanged" if body.enabled is None else body.enabled,
+        "unchanged" if body.selected_device_ids is None else len(body.selected_device_ids),
+    )
+    return _visitor_mode_settings(request)
+
+
 @router.get("/status", response_model=RulesStatusOut)
 async def get_rules_status(request: Request) -> RulesStatusOut:
     """Return evaluated rule conditions for the Automations Status tab."""
@@ -491,3 +528,29 @@ def _vacation_mode_status(request: Request) -> VacationModeSettingsStatusOut:
         **settings.model_dump(),
         armed=armed,
     )
+
+
+def _visitor_mode_roster() -> list[UIDeviceOut]:
+    """Return the live device tiles, or none while discovery has not finished."""
+    state = runtime.device_state
+    if state is None:
+        return []
+    return [
+        device for family in build_ui_state(state, cache_path=state.cache_path).families for device in family.devices
+    ]
+
+
+def _visitor_mode_settings(request: Request) -> VisitorModeSettingsOut:
+    cache_path = discovery_cache_path_from_request(request)
+    record = (
+        VisitorModeStateRecord(
+            enabled=False,
+            known_device_ids=frozenset(),
+            selected_device_ids=frozenset(),
+            selection_saved=False,
+            updated_at=None,
+        )
+        if cache_path is None
+        else load_visitor_mode_state(cache_path)
+    )
+    return build_visitor_mode_settings(record, _visitor_mode_roster())

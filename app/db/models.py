@@ -380,6 +380,19 @@ class VacationModeState(Base):
     updated_at: Mapped[float] = mapped_column(Float, nullable=False)
 
 
+class VisitorModeState(Base):
+    """Singleton row for visitor mode: the switch, the saved selection and the ids known then."""
+
+    __tablename__ = "visitor_mode_state"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    enabled: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    known_device_ids_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    selected_device_ids_json: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
+    selection_saved: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    updated_at: Mapped[float] = mapped_column(Float, nullable=False)
+
+
 class VizioKnownTv(Base):
     __tablename__ = "vizio_known_tvs"
 

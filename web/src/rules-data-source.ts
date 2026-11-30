@@ -46,6 +46,8 @@ import {
   type VacationModeSettingsStatusOut,
   type VacationModeTestEmailIn,
   type VacationModeTestEmailOut,
+  type VisitorModeSettingsIn,
+  type VisitorModeSettingsOut,
 } from "./types.js";
 
 const FILE_BACKED_RULES_ERROR =
@@ -99,6 +101,7 @@ export interface RulesDataSource {
   getSensorCollectionRetention(): Promise<SensorCollectionRetentionOut>;
   getSensorCollectionSensors(): Promise<SensorCollectionSensorsOut>;
   getVacationModeSettings(): Promise<VacationModeSettingsStatusOut>;
+  getVisitorModeSettings(): Promise<VisitorModeSettingsOut>;
   previewSensorCollectionRetentionPrune(
     body: SensorCollectionRetentionIn,
   ): Promise<SensorCollectionRetentionPrunePreviewOut>;
@@ -116,6 +119,9 @@ export interface RulesDataSource {
   saveVacationModeSettings(
     settings: VacationModeSettingsOut,
   ): Promise<VacationModeSettingsStatusOut>;
+  saveVisitorModeSettings(
+    body: VisitorModeSettingsIn,
+  ): Promise<VisitorModeSettingsOut>;
   sendSmtpTestEmail(input: SmtpTestEmailIn): Promise<SmtpTestEmailOut>;
   sendVacationModeTestEmail(
     input: VacationModeTestEmailIn,
@@ -472,6 +478,10 @@ export class MockRulesDataSource implements RulesDataSource {
     return structuredClone(this.store.vacation_mode);
   }
 
+  async getVisitorModeSettings(): Promise<VisitorModeSettingsOut> {
+    return structuredClone(this.store.visitor_mode);
+  }
+
   async previewSensorCollectionRetentionPrune(
     body: SensorCollectionRetentionIn,
   ): Promise<SensorCollectionRetentionPrunePreviewOut> {
@@ -587,6 +597,31 @@ export class MockRulesDataSource implements RulesDataSource {
       armed: this.store.vacation_mode.armed,
     };
     return structuredClone(this.store.vacation_mode);
+  }
+
+  async saveVisitorModeSettings(
+    body: VisitorModeSettingsIn,
+  ): Promise<VisitorModeSettingsOut> {
+    const current = this.store.visitor_mode;
+    const selected =
+      body.selected_device_ids === undefined
+        ? null
+        : new Set(body.selected_device_ids);
+    const devices = current.devices.map((device) => ({
+      ...device,
+      is_new: selected === null ? device.is_new : false,
+      selected: selected === null ? device.selected : selected.has(device.id),
+    }));
+    this.store.visitor_mode = {
+      ...current,
+      devices,
+      enabled: body.enabled ?? current.enabled,
+      protected_device_count: devices.filter(
+        (device) => device.selected && device.available,
+      ).length,
+      selection_saved: current.selection_saved || selected !== null,
+    };
+    return structuredClone(this.store.visitor_mode);
   }
 
   async sendVacationModeTestEmail(
@@ -905,6 +940,17 @@ class RulesDataSourceWithHttpSettings implements RulesDataSource {
     return api.sendSmtpTestEmail(input);
   }
 
+  async getVisitorModeSettings(): Promise<VisitorModeSettingsOut> {
+    if (this.rulesLive) {
+      try {
+        return await api.fetchVisitorModeSettings();
+      } catch (err) {
+        console.warn("Visitor mode settings fetch failed", err);
+      }
+    }
+    return this.inner.getVisitorModeSettings();
+  }
+
   async saveVacationModeSettings(
     settings: VacationModeSettingsOut,
   ): Promise<VacationModeSettingsStatusOut> {
@@ -912,6 +958,15 @@ class RulesDataSourceWithHttpSettings implements RulesDataSource {
       return api.putVacationModeSettings(settings);
     }
     return this.inner.saveVacationModeSettings(settings);
+  }
+
+  saveVisitorModeSettings(
+    body: VisitorModeSettingsIn,
+  ): Promise<VisitorModeSettingsOut> {
+    if (this.rulesLive) {
+      return api.putVisitorModeSettings(body);
+    }
+    return this.inner.saveVisitorModeSettings(body);
   }
 
   sendVacationModeTestEmail(

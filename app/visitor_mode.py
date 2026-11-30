@@ -1,0 +1,217 @@
+"""Visitor mode: keep selected devices (the lights by default) on while guests are in the house.
+
+While the mode is on, an automation rule action is skipped when it moves a device toward *off*
+(``turn_off`` / ``pause`` / ``close``) and the device is in the selection. Actions toward *on*
+(``turn_on`` / ``resume`` / ``open``) always run, and so do manual actions: only rule dispatch asks the
+gate (:func:`app.rule_actions.dispatch_rule_device_actions`).
+
+The selection is the operator's saved choice plus any light-like device discovered after that choice was
+saved (not in ``known_device_ids``), computed on read so nothing is rewritten behind the operator's back.
+Until a selection is saved the lights are pre-selected. Device ids are stored and compared as raw
+normalized MAC ids; labels are formatted with :func:`app.device_display.format_device_display` only where a
+person reads them.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from app.api.schemas import (
+    RuleDeviceActionOut,
+    UIDeviceOut,
+    UIVisitorModeOut,
+    VisitorModeDeviceOut,
+    VisitorModeSettingsIn,
+    VisitorModeSettingsOut,
+)
+from app.device_display import format_device_display
+from app.device_enums import DeviceFamilyId, RuleActionDirection, RuleActionSkipReason, UiDeviceKind
+from app.location_report import location_epoch_to_iso_z
+from app.rule_device_action_outcome import RuleDeviceActionOutcome
+from app.visitor_mode_store import (
+    VisitorModeStateRecord,
+    load_visitor_mode_state,
+    save_visitor_mode_enabled,
+    save_visitor_mode_selection,
+)
+
+VISITOR_MODE_LIGHT_ICONS = frozenset({"bulb", "lamp", "lantern", "led", "light", "pendant", "strip"})
+VISITOR_MODE_SKIP_STATUS_TEMPLATE = "Visitor mode is on, so automations did not: {actions}."
+VISITOR_MODE_SKIP_STATUS_VERB_TEMPLATE = "{verb} {device}"
+
+
+@dataclass(frozen=True)
+class VisitorModeGate:
+    """The devices automations must not turn off while visitor mode is on."""
+
+    selected_device_ids: frozenset[str]
+    label_to_device_id: Mapping[str, str] = field(default_factory=dict)
+
+    def skips(self, action: RuleDeviceActionOut) -> bool:
+        """Return whether ``action`` must not run: an *off*-direction action on a selected device.
+
+        A rule may name its device by label instead of MAC (validation warns, the dispatcher accepts it), so the
+        id is resolved through the live roster's labels first.
+        """
+        if action.action.direction() != RuleActionDirection.OFF:
+            return False
+        device_id = normalize_visitor_device_id(action.device_id)
+        device_id = self.label_to_device_id.get(device_id, device_id)
+        return device_id in self.selected_device_ids
+
+
+def build_ui_visitor_mode(record: VisitorModeStateRecord, devices: Iterable[UIDeviceOut]) -> UIVisitorModeOut:
+    """Return the ``GET /v1/ui/state`` summary: the switch and how many live devices it protects."""
+    roster = selectable_devices(devices)
+    return UIVisitorModeOut(
+        enabled=record.enabled,
+        protected_device_count=_protected_count(effective_selection(record, roster), roster),
+    )
+
+
+def build_visitor_mode_settings(
+    record: VisitorModeStateRecord, devices: Iterable[UIDeviceOut]
+) -> VisitorModeSettingsOut:
+    """Return the switch, the effective selection and one checklist row per device."""
+    roster = selectable_devices(devices)
+    selection = effective_selection(record, roster)
+    new_ids = new_light_device_ids(record, roster)
+    rows: list[VisitorModeDeviceOut] = []
+    live_ids: set[str] = set()
+    for device in roster:
+        device_id = normalize_visitor_device_id(device.id)
+        live_ids.add(device_id)
+        rows.append(
+            VisitorModeDeviceOut(
+                available=True,
+                compact_icon=device.compact_icon,
+                family_id=device.family_id,
+                id=device_id,
+                is_light=is_light_like_device(device),
+                is_new=device_id in new_ids,
+                kind=device.kind,
+                label=device.label,
+                selected=device_id in selection,
+            )
+        )
+    for device_id in sorted(selection - live_ids):
+        rows.append(VisitorModeDeviceOut(available=False, id=device_id, label=device_id, selected=True))
+    return VisitorModeSettingsOut(
+        devices=rows,
+        enabled=record.enabled,
+        protected_device_count=_protected_count(selection, roster),
+        selection_saved=record.selection_saved,
+        updated_at=None if record.updated_at is None else location_epoch_to_iso_z(record.updated_at),
+    )
+
+
+def default_light_device_ids(devices: Iterable[UIDeviceOut]) -> frozenset[str]:
+    """Return the ids of every device that looks like a light (the first-use selection)."""
+    return frozenset(normalize_visitor_device_id(device.id) for device in devices if is_light_like_device(device))
+
+
+def effective_selection(record: VisitorModeStateRecord, devices: Iterable[UIDeviceOut]) -> frozenset[str]:
+    """Return the ids visitor mode protects: the saved choice plus new lights, or the lights before any save."""
+    roster = list(devices)
+    if not record.selection_saved:
+        return default_light_device_ids(roster)
+    return record.selected_device_ids | new_light_device_ids(record, roster)
+
+
+def is_light_like_device(device: UIDeviceOut) -> bool:
+    """Return whether a tile looks like a light: a Kasa switch whose resolved icon is a lighting or room icon.
+
+    A Kasa switch labeled only with a room (``Kitchen``) resolves to a ``room_*`` icon and is almost always
+    that room's light, so room icons count. Outlets, plugs, fans, antennas and remotes do not.
+    """
+    if device.family_id != DeviceFamilyId.KASA or device.kind != UiDeviceKind.SWITCH:
+        return False
+    return device.compact_icon in VISITOR_MODE_LIGHT_ICONS or device.compact_icon.startswith(_ROOM_ICON_PREFIX)
+
+
+def load_visitor_mode_gate(
+    cache_path: Path | None,
+    devices_provider: Callable[[], Iterable[UIDeviceOut]],
+) -> VisitorModeGate | None:
+    """Return the gate when visitor mode is on, else ``None`` (the live roster is read only when it is on)."""
+    if cache_path is None:
+        return None
+    record = load_visitor_mode_state(cache_path)
+    if not record.enabled:
+        return None
+    roster = selectable_devices(devices_provider())
+    return VisitorModeGate(
+        label_to_device_id={
+            normalize_visitor_device_id(device.label): normalize_visitor_device_id(device.id) for device in roster
+        },
+        selected_device_ids=effective_selection(record, roster),
+    )
+
+
+def new_light_device_ids(record: VisitorModeStateRecord, devices: Iterable[UIDeviceOut]) -> frozenset[str]:
+    """Return lights discovered after the selection was saved, which join the selection until the next save."""
+    if not record.selection_saved:
+        return frozenset()
+    return frozenset(
+        device_id
+        for device_id in default_light_device_ids(devices)
+        if device_id not in record.known_device_ids and device_id not in record.selected_device_ids
+    )
+
+
+def normalize_visitor_device_id(raw: str) -> str:
+    """Return the stored and compared form of a device id (trimmed, lower case)."""
+    return raw.strip().lower()
+
+
+def save_visitor_mode_update(
+    cache_path: Path,
+    body: VisitorModeSettingsIn,
+    devices: Iterable[UIDeviceOut],
+) -> None:
+    """Apply a ``PUT`` body: the switch and/or the operator's selection.
+
+    A selection write records every device id in the live roster as known, so a light discovered afterwards
+    is told apart from one the operator left unchecked. Enabling with no saved selection stores nothing extra:
+    the lights are pre-selected on read until the operator saves.
+    """
+    if body.selected_device_ids is not None:
+        previous = load_visitor_mode_state(cache_path)
+        roster_ids = {normalize_visitor_device_id(device.id) for device in selectable_devices(devices)}
+        save_visitor_mode_selection(
+            cache_path,
+            known_device_ids=previous.known_device_ids | roster_ids,
+            selected_device_ids={normalize_visitor_device_id(raw) for raw in body.selected_device_ids if raw.strip()},
+        )
+    if body.enabled is not None:
+        save_visitor_mode_enabled(cache_path, enabled=body.enabled)
+
+
+def selectable_devices(devices: Iterable[UIDeviceOut]) -> list[UIDeviceOut]:
+    """Return the devices automations can turn off, pause or close (occupancy sensors have no off action)."""
+    return [device for device in devices if device.kind != UiDeviceKind.OCCUPANCY]
+
+
+def visitor_skip_status_detail(outcomes: Iterable[RuleDeviceActionOutcome]) -> str | None:
+    """Return the rule status text for actions skipped by visitor mode, or ``None`` when none were."""
+    parts = [
+        VISITOR_MODE_SKIP_STATUS_VERB_TEMPLATE.format(
+            device=format_device_display(outcome.device_id, outcome.display_name),
+            verb=outcome.action.display_label(),
+        )
+        for outcome in outcomes
+        if outcome.skipped_reason == RuleActionSkipReason.VISITOR_MODE
+    ]
+    if not parts:
+        return None
+    return VISITOR_MODE_SKIP_STATUS_TEMPLATE.format(actions=", ".join(parts))
+
+
+_ROOM_ICON_PREFIX = "room_"
+
+
+def _protected_count(selection: frozenset[str], roster: Iterable[UIDeviceOut]) -> int:
+    live_ids = {normalize_visitor_device_id(device.id) for device in roster}
+    return len(selection & live_ids)

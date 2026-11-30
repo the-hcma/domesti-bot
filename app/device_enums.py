@@ -198,6 +198,19 @@ class OperatorDigestId(StrEnum):
     STALE_DEVICE_DISPLAY_NAME = "stale_device_display_name"
 
 
+class RuleActionDirection(StrEnum):
+    """Whether a rule device action moves a device toward off or toward on."""
+
+    OFF = "off"
+    ON = "on"
+
+
+class RuleActionSkipReason(StrEnum):
+    """Why a rule device action was not carried out."""
+
+    VISITOR_MODE = "visitor_mode"
+
+
 class RuleDeviceActionType(StrEnum):
     """Per-device command dispatched when an automation rule fires."""
 
@@ -207,6 +220,14 @@ class RuleDeviceActionType(StrEnum):
     RESUME = "resume"
     TURN_OFF = "turn_off"
     TURN_ON = "turn_on"
+
+    def direction(self) -> RuleActionDirection:
+        """Return ``OFF`` for turn-off / pause / close and ``ON`` for turn-on / resume / open."""
+        match self:
+            case RuleDeviceActionType.CLOSE | RuleDeviceActionType.PAUSE | RuleDeviceActionType.TURN_OFF:
+                return RuleActionDirection.OFF
+            case RuleDeviceActionType.OPEN | RuleDeviceActionType.RESUME | RuleDeviceActionType.TURN_ON:
+                return RuleActionDirection.ON
 
     def display_label(self) -> str:
         """Human-readable verb for user-visible errors and log messages."""
@@ -351,6 +372,15 @@ class UiActionType(StrEnum):
     OPEN = "open"
     PAUSE_ALL = "pause_all"
     TOGGLE = "toggle"
+
+
+class UiDeviceKind(StrEnum):
+    """``UIDeviceOut.kind`` wire values for web UI tiles."""
+
+    DOOR = "door"
+    OCCUPANCY = "occupancy"
+    SPEAKER = "speaker"
+    SWITCH = "switch"
 
 
 class VacationEmailSource(StrEnum):

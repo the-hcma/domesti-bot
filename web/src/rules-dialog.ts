@@ -44,6 +44,7 @@ import {
   createBrokenRuleBadge,
   resolveRosterUser,
   appendRuleLastMetLine,
+  appendRuleSkipDetail,
   ruleStatusHeadline,
   userDisplayLabel,
   preventBrowserAutofill,
@@ -342,6 +343,7 @@ class RulesHubController {
       [RulesTabId.Users, "Users"],
       [RulesTabId.Data, "Data"],
       [RulesTabId.Vacation, "Vacation"],
+      [RulesTabId.Visitor, "Visitors"],
       [RulesTabId.Mail, "Mail"],
     ] as const) {
       const btn = document.createElement("button");
@@ -1149,6 +1151,9 @@ class RulesHubController {
       case RulesTabId.Vacation:
         await this.renderVacationTab();
         break;
+      case RulesTabId.Visitor:
+        await this.renderVisitorTab();
+        break;
     }
   }
 
@@ -1176,6 +1181,16 @@ class RulesHubController {
       "./vacation-mode-settings-panel.js"
     );
     await mountVacationModeSettingsPanel(mount, this.dataSource);
+  }
+
+  private async renderVisitorTab(): Promise<void> {
+    const mount = document.createElement("div");
+    mount.className = "rules-visitor-mount";
+    this.body.append(mount);
+    const { mountVisitorModeSettingsPanel } = await import(
+      "./visitor-mode-settings-panel.js"
+    );
+    await mountVisitorModeSettingsPanel(mount, this.dataSource);
   }
 
   private async renderConditionsTab(status: RulesStatusOut): Promise<void> {
@@ -1380,6 +1395,7 @@ class RulesHubController {
         error.textContent = rule.last_error;
         card.append(error);
       }
+      appendRuleSkipDetail(card, rule);
       void this.dataSource.getRule(rule.id).then((definition) => {
         if (definition === null) {
           return;
@@ -2156,7 +2172,7 @@ export function parseAutomationsDeepLink(
       return null;
     }
   }
-  const tabMatch = /^\/automations\/(data|mail|vacation)(?:[/?#].*)?$/.exec(raw);
+  const tabMatch = /^\/automations\/(data|mail|vacation|visitor)(?:[/?#].*)?$/.exec(raw);
   if (tabMatch === null) {
     return null;
   }
@@ -2164,7 +2180,8 @@ export function parseAutomationsDeepLink(
   if (
     tab === RulesTabId.Data ||
     tab === RulesTabId.Mail ||
-    tab === RulesTabId.Vacation
+    tab === RulesTabId.Vacation ||
+    tab === RulesTabId.Visitor
   ) {
     return { tab };
   }

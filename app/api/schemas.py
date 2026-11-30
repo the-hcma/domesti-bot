@@ -345,6 +345,17 @@ class UIPresenceActionOut(BaseModel):
     notice_id: str
 
 
+class UIVisitorModeOut(BaseModel):
+    """Visitor mode summary carried by ``GET /v1/ui/state`` for the header, banner and phone brand mark."""
+
+    enabled: bool = Field(default=False, description="True while visitor mode is on.")
+    protected_device_count: int = Field(
+        default=0,
+        ge=0,
+        description="Devices in the live roster that automations will not turn off, pause or close.",
+    )
+
+
 class UIStateOut(BaseModel):
     """Top-level payload for ``GET /v1/ui/state``.
 
@@ -361,6 +372,10 @@ class UIStateOut(BaseModel):
     presence_notices: list[UIPresenceNoticeOut] = Field(
         default_factory=list,
         description="Devices that stopped responding (awaiting a decision) or answer again, oldest first.",
+    )
+    visitor_mode: UIVisitorModeOut = Field(
+        default_factory=UIVisitorModeOut,
+        description="Visitor mode switch and how many devices it protects.",
     )
 
 
@@ -2890,6 +2905,65 @@ class VacationModeTestEmailOut(BaseModel):
 
     message: str
     ok: bool
+
+
+class VisitorModeDeviceOut(BaseModel):
+    """One row of the visitor mode checklist: a device automations may or may not turn off."""
+
+    available: bool = Field(
+        default=True,
+        description="False for a saved device id that is not in the live roster.",
+    )
+    compact_icon: str | None = Field(default=None, description="Compact tile icon key, when the device is live.")
+    family_id: str | None = Field(default=None, description="Device family, or null for an unavailable id.")
+    id: str = Field(..., description="Normalized MAC device id (the stored and compared value).")
+    is_light: bool = Field(
+        default=False,
+        description="True when the device looks like a light (the default selection).",
+    )
+    is_new: bool = Field(
+        default=False,
+        description="True for a light discovered after the selection was saved; it is selected until the next save.",
+    )
+    kind: str | None = Field(default=None, description="``switch``, ``speaker`` or ``door`` when the device is live.")
+    label: str = Field(..., description="Human-friendly device name; the id for an unavailable device.")
+    selected: bool = Field(
+        default=False,
+        description="True when visitor mode will not let automations turn this device off, pause it or close it.",
+    )
+
+
+class VisitorModeSettingsIn(BaseModel):
+    """Body for ``PUT /v1/rules/settings/visitor-mode``; send either field or both."""
+
+    enabled: bool | None = Field(default=None, description="Turn visitor mode on or off; omit to leave it unchanged.")
+    selected_device_ids: list[str] | None = Field(
+        default=None,
+        description="Device ids automations must not turn off; omit to keep the saved selection.",
+    )
+
+    @model_validator(mode="after")
+    def _require_one_field(self) -> Self:
+        if self.enabled is None and self.selected_device_ids is None:
+            raise ValueError("Expected enabled or selected_device_ids, got neither")
+        return self
+
+
+class VisitorModeSettingsOut(BaseModel):
+    """Visitor mode switch, the effective selection and the checklist rows."""
+
+    devices: list[VisitorModeDeviceOut] = Field(default_factory=list)
+    enabled: bool = False
+    protected_device_count: int = Field(
+        default=0,
+        ge=0,
+        description="Selected devices that are in the live roster.",
+    )
+    selection_saved: bool = Field(
+        default=False,
+        description="False until the operator saves a selection; the lights are pre-selected until then.",
+    )
+    updated_at: str | None = Field(default=None, description="ISO-8601 UTC of the last change, when there was one.")
 
 
 def normalized_vacation_notification_emails(

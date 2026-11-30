@@ -36,6 +36,7 @@ from app.api.schemas import (
     UIPresenceNoticeOut,
     UISonosStreamFavoriteOut,
     UIStateOut,
+    UIVisitorModeOut,
 )
 from app.device_display import format_device_display
 from app.device_enums import DeviceConditionState, DeviceFamilyId, DevicePresenceKind
@@ -54,6 +55,8 @@ from app.sonos_device_manager import (
     SonosTransitionUnavailableError,
 )
 from app.ui_compact_icon import resolve_compact_icon
+from app.visitor_mode import build_ui_visitor_mode
+from app.visitor_mode_store import load_visitor_mode_state
 from app.vizio_device_manager import VizioDeviceManager, VizioTvDevice
 
 _LOGGER = logging.getLogger(__name__)
@@ -508,6 +511,20 @@ def _ui_state(state: str, device: object) -> str:
     return state
 
 
+def _visitor_mode_out(cache_path: Path | None, families: list[UIFamilyOut]) -> UIVisitorModeOut:
+    """Summarize visitor mode for ``/v1/ui/state``; a read failure shows it off rather than failing the poll."""
+    if cache_path is None:
+        return UIVisitorModeOut()
+    try:
+        return build_ui_visitor_mode(
+            load_visitor_mode_state(cache_path),
+            [device for family in families for device in family.devices],
+        )
+    except Exception:
+        _LOGGER.exception("[ui] could not read visitor mode for the UI state")
+        return UIVisitorModeOut()
+
+
 def _vizio_switch_state(tv: VizioTvDevice) -> str:
     return tv.ui_power_state()
 
@@ -796,6 +813,7 @@ def build_ui_state(
         families=families,
         operator_alert=operator_alert,
         presence_notices=[_presence_notice_out(n) for n in device_presence_store.notices()],
+        visitor_mode=_visitor_mode_out(cache_path, families),
     )
 
 

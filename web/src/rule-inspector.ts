@@ -19,6 +19,7 @@ import {
 } from "./rule-summary.js";
 import {
   appendRuleLastMetLine,
+  appendRuleSkipDetail,
   createBrokenRuleBadge,
   ruleStatusHeadline,
 } from "./rules-ui-helpers.js";
@@ -141,6 +142,7 @@ function appendLiveStatusSection(
     error.textContent = liveStatus.last_error;
     section.append(error);
   }
+  appendRuleSkipDetail(section, liveStatus);
 
   const condList = document.createElement("ul");
   condList.className = "rules-condition-list";
