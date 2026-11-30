@@ -57,10 +57,11 @@ RULE_FIRE_TIMELINE_HEADING = "Timeline"
 RULE_FIRE_TIMING_HEADING = "Timing"
 RULE_FIRE_VISITOR_MODE_LINK_LABEL = "Open Automations → Visitor mode"
 RULE_FIRE_VISITOR_MODE_NOTE = (
-    "Visitor mode is on, so the device actions listed as not carried out were skipped on purpose. "
-    "Turn visitor mode off in domesti-bot to let automations turn those devices off again."
+    "Visitor mode was on when these device actions were skipped, so the devices listed as not carried out "
+    "were left as they were on purpose. If visitor mode is still on, turn it off in domesti-bot to let "
+    "automations turn those devices off again."
 )
-RULE_FIRE_VISITOR_MODE_SKIPPED_TEMPLATE = "{device} ({family}): did not {verb} because visitor mode is on, at {when}"
+RULE_FIRE_VISITOR_MODE_SKIPPED_TEMPLATE = "{device} ({family}): did not {verb} because visitor mode was on, at {when}"
 RULE_HELD_OFF_HEADING = "Held off by a manual turn-off"
 RULE_HELD_OFF_HOLD_TEMPLATE = (
     "{detail}. It was turned off at {when}, and this rule stays out of the way for {window} after that."

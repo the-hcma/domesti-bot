@@ -38,7 +38,7 @@ from app.visitor_mode_store import (
 from app.visitor_mode_store import save_visitor_mode_update as store_save_update
 
 VISITOR_MODE_LIGHT_ICONS = frozenset({"bulb", "lamp", "lantern", "led", "light", "pendant", "strip"})
-VISITOR_MODE_SKIP_STATUS_TEMPLATE = "Visitor mode is on, so automations did not: {actions}."
+VISITOR_MODE_SKIP_STATUS_TEMPLATE = "Visitor mode kept automations from running: {actions}."
 VISITOR_MODE_SKIP_STATUS_VERB_TEMPLATE = "{verb} {device}"
 
 
@@ -56,25 +56,33 @@ class VisitorModeGate:
     selected_device_ids: frozenset[str]
     protect_all: bool = False
 
-    def skips(self, action: RuleDeviceActionOut) -> bool:
-        """Return whether ``action`` must not run: an *off*-direction action that could reach a selected device.
+    def skipped_device_id(self, action: RuleDeviceActionOut) -> str | None:
+        """Return the id to record when ``action`` must not run, or ``None`` when it may run.
 
         A rule may name a device by its MAC, its label, or a backend alias (a Kasa host, a Sonos RINCON id, a
         Tailwind hub MAC). Only a name that resolves to roster devices *all unselected* lets the action run. A
         name that matches nothing in the roster might be an alias for a protected device, so it is skipped while
         its family holds one (fail closed); a label shared by several devices is skipped if any of them is selected.
+        The recorded id is the roster's MAC when the name resolves to a selected device, else the name as given.
         """
         if action.action.direction() != RuleActionDirection.OFF:
-            return False
+            return None
         if self.protect_all:
-            return True
+            return action.device_id
         family = action.family_id.value
         if family not in self.protected_families:
-            return False
+            return None
         candidates = self.roster_ids.get((family, normalize_visitor_device_id(action.device_id)))
         if candidates is None:
-            return True
-        return not candidates.isdisjoint(self.selected_device_ids)
+            return action.device_id
+        protected = candidates & self.selected_device_ids
+        if not protected:
+            return None
+        return min(protected)
+
+    def skips(self, action: RuleDeviceActionOut) -> bool:
+        """Return whether ``action`` must not run (see :meth:`skipped_device_id`)."""
+        return self.skipped_device_id(action) is not None
 
 
 def build_ui_visitor_mode(record: VisitorModeStateRecord, devices: Iterable[UIDeviceOut]) -> UIVisitorModeOut:

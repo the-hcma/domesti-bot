@@ -460,8 +460,16 @@ async def dispatch_rule_device_actions(
     action_outcomes: list[RuleDeviceActionOutcome] = []
     for action in actions:
         before_state = snapshot_device_action_state(state, action)
-        if _visitor_mode_skips(state, action):
-            action_outcomes.append(_visitor_mode_skip_outcome(state, action, before_state=before_state))
+        skipped_device_id = _visitor_mode_skipped_device_id(state, action)
+        if skipped_device_id is not None:
+            action_outcomes.append(
+                _visitor_mode_skip_outcome(
+                    state,
+                    action,
+                    before_state=before_state,
+                    device_id=skipped_device_id,
+                )
+            )
             continue
         try:
             await dispatch_device_action(state, action)
@@ -952,15 +960,15 @@ def _resolve_backend_identifier(
             return None
 
 
-def _visitor_mode_skips(state: DeviceManagersState, action: RuleDeviceActionOut) -> bool:
-    """Return whether visitor mode keeps ``action`` from running.
+def _visitor_mode_skipped_device_id(state: DeviceManagersState, action: RuleDeviceActionOut) -> str | None:
+    """Return the device id to record when visitor mode keeps ``action`` from running, else ``None``.
 
     Read for each off-direction action, so visitor mode switched on during a batch applies to the rest of it. A
     failure to read the visitor-mode state fails open (the action runs) and is logged; a failure to read the device
     roster fails closed inside :func:`app.visitor_mode.load_visitor_mode_gate`.
     """
     if action.action.direction() != RuleActionDirection.OFF:
-        return False
+        return None
     try:
         gate = load_visitor_mode_gate(
             state.cache_path,
@@ -972,8 +980,8 @@ def _visitor_mode_skips(state: DeviceManagersState, action: RuleDeviceActionOut)
         )
     except Exception:
         _LOGGER.exception("[rules] could not read visitor mode; running device actions as usual")
-        return False
-    return gate is not None and gate.skips(action)
+        return None
+    return None if gate is None else gate.skipped_device_id(action)
 
 
 def _visitor_mode_skip_outcome(
@@ -981,13 +989,14 @@ def _visitor_mode_skip_outcome(
     action: RuleDeviceActionOut,
     *,
     before_state: DeviceConditionState | None,
+    device_id: str,
 ) -> RuleDeviceActionOutcome:
     """Record an action that visitor mode kept from running; the device is left as it was."""
     display_name = resolve_rule_device_display_name(state, action)
     _LOGGER.info(
         "[rules] skipped device action family=%s device=%s action=%s reason=%s",
         action.family_id,
-        format_device_display(action.device_id, display_name),
+        format_device_display(device_id, display_name),
         action.action,
         RuleActionSkipReason.VISITOR_MODE,
     )
@@ -996,7 +1005,7 @@ def _visitor_mode_skip_outcome(
         after_state=before_state,
         before_state=before_state,
         completed_at=time.time(),
-        device_id=action.device_id,
+        device_id=device_id,
         display_name=display_name,
         error=None,
         family_id=action.family_id,
