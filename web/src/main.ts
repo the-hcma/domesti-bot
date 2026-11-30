@@ -936,7 +936,7 @@ class DomestiBotController {
         header.append(
           createVisitorModeHeaderToggle({
             enabled: visitorMode.enabled,
-            disabled: !this.controlsEnabled(),
+            disabled: !this.controlsEnabled() || this.visitorModeWriting,
             onChooseDevices: () => {
               void openAutomationsHubDialog({ tab: RulesTabId.Visitor });
             },

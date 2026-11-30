@@ -52,9 +52,13 @@ export async function mountVisitorModeSettingsPanel(
 ): Promise<void> {
   const layout = window.matchMedia(COMPACT_LAYOUT_MQ);
   let mountedCompact = layout.matches;
+  let mountGeneration = 0;
 
   const mountVariant = async (compact: boolean): Promise<void> => {
     mountedCompact = compact;
+    const generation = ++mountGeneration;
+    // A variant still loading when the layout changes must not write into the container its replacement owns.
+    const isCurrent = (): boolean => generation === mountGeneration;
     container.replaceChildren();
     const status = document.createElement("p");
     status.className = "settings-dialog-status";
@@ -75,10 +79,10 @@ export async function mountVisitorModeSettingsPanel(
     container.append(lead, summary, status);
 
     if (compact) {
-      await mountReadOnly(container, summary, showStatusMessage);
+      await mountReadOnly(container, summary, showStatusMessage, isCurrent);
       return;
     }
-    await mountEditable(container, summary, showStatusMessage);
+    await mountEditable(container, summary, showStatusMessage, isCurrent);
   };
 
   const onLayoutChange = (): void => {
@@ -98,6 +102,7 @@ async function mountEditable(
   container: HTMLElement,
   summary: HTMLElement,
   showStatusMessage: (message: string, tone?: ToastVariant) => void,
+  isCurrent: () => boolean,
 ): Promise<void> {
   const form = document.createElement("form");
   form.className = "visitor-mode-form";
@@ -205,21 +210,28 @@ async function mountEditable(
   });
 
   try {
-    render(await api.fetchVisitorModeSettings());
+    const settings = await api.fetchVisitorModeSettings();
+    if (!isCurrent()) {
+      return;
+    }
+    render(settings);
     loaded = true;
   } catch (err) {
+    if (!isCurrent()) {
+      return;
+    }
     showStatusMessage(
       `Could not load visitor mode: ${formatError(err)}`,
       ToastVariant.Error,
     );
   }
-
 }
 
 async function mountReadOnly(
   container: HTMLElement,
   summary: HTMLElement,
   showStatusMessage: (message: string, tone?: ToastVariant) => void,
+  isCurrent: () => boolean,
 ): Promise<void> {
   const note = document.createElement("p");
   note.className = "settings-dialog-help";
@@ -227,6 +239,9 @@ async function mountReadOnly(
   container.append(note);
   try {
     const settings = await api.fetchVisitorModeSettings();
+    if (!isCurrent()) {
+      return;
+    }
     summary.textContent = describeCount(settings);
     const protectedRows = settings.devices.filter((device) => device.selected);
     if (protectedRows.length > 0) {
@@ -240,6 +255,9 @@ async function mountReadOnly(
       container.append(list);
     }
   } catch (err) {
+    if (!isCurrent()) {
+      return;
+    }
     showStatusMessage(
       `Could not load visitor mode: ${formatError(err)}`,
       ToastVariant.Error,

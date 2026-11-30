@@ -288,16 +288,23 @@ def selectable_devices(devices: Iterable[UIDeviceOut]) -> list[UIDeviceOut]:
 
 
 def restored_visitor_skip_actions(detail: str | None) -> str | None:
-    """Return the action list of a stored visitor-mode status, or ``None`` when it is not one complete status.
+    """Return the action list of a stored visitor-mode status, or ``None`` when it holds no whole action.
 
-    A status truncated to its length limit has lost its closing text and is not restored.
+    A status cut to its length limit has lost its closing text, and its last action may be cut too. Only the whole
+    actions before the final separator are restored; the cut action is dropped.
     """
     if detail is None:
         return None
     prefix, suffix = VISITOR_MODE_SKIP_STATUS_TEMPLATE.split("{actions}")
-    if len(detail) <= len(prefix) + len(suffix) or not detail.startswith(prefix) or not detail.endswith(suffix):
+    if not detail.startswith(prefix):
         return None
-    return detail[len(prefix) : len(detail) - len(suffix)]
+    if len(detail) > len(prefix) + len(suffix) and detail.endswith(suffix):
+        actions = detail[len(prefix) : len(detail) - len(suffix)]
+    else:
+        cut = detail[len(prefix) :]
+        separator = cut.rfind(", ")
+        actions = cut[:separator] if separator != -1 else ""
+    return actions or None
 
 
 def visitor_skip_status_detail(

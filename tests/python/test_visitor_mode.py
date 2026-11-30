@@ -53,6 +53,7 @@ from app.visitor_mode import (
     load_visitor_mode_gate,
     new_light_device_ids,
     normalize_visitor_device_id,
+    restored_visitor_skip_actions,
     save_visitor_mode_update,
     selectable_devices,
     visitor_skip_status_detail,
@@ -873,3 +874,12 @@ def test_a_light_discovered_while_the_checklist_was_open_is_new_after_saving_it(
     later = [*_roster(), _device(new_id, "Hall lamp", compact_icon="lamp")]
     assert new_key in effective_selection(record, later)
     assert new_light_device_ids(record, later) == frozenset({new_key})
+
+
+def test_restored_actions_keep_the_whole_actions_of_a_status_cut_to_its_limit() -> None:
+    prefix = VISITOR_MODE_SKIP_STATUS_TEMPLATE.split("{actions}")[0]
+    cut = f"{prefix}Turn off Kitchen lamp, Turn off Porch light, Turn off Hall"
+    assert restored_visitor_skip_actions(cut) == "Turn off Kitchen lamp, Turn off Porch light"
+    assert restored_visitor_skip_actions(f"{prefix}Turn off Kit") is None
+    complete = f"{prefix}Turn off Kitchen lamp."
+    assert restored_visitor_skip_actions(complete) == "Turn off Kitchen lamp"

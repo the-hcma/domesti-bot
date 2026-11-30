@@ -538,13 +538,23 @@ def _vacation_mode_status(request: Request) -> VacationModeSettingsStatusOut:
 
 
 def _visitor_mode_roster() -> list[UIDeviceOut]:
-    """Return the live device tiles, or none while discovery has not finished."""
+    """Return the live device tiles; none while discovery has not finished or the roster cannot be read.
+
+    A switch-only save must still answer when a device manager's roster read fails (a failed Sonos rediscovery, for
+    one), so the failure is logged and the checklist is left empty instead of failing a save that already succeeded.
+    """
     state = runtime.device_state
     if state is None:
         return []
-    return [
-        device for family in build_ui_state(state, cache_path=state.cache_path).families for device in family.devices
-    ]
+    try:
+        return [
+            device
+            for family in build_ui_state(state, cache_path=state.cache_path).families
+            for device in family.devices
+        ]
+    except Exception:
+        _LOGGER.exception("[visitor-mode] device roster could not be read; the checklist is empty for now")
+        return []
 
 
 def _visitor_mode_settings(request: Request) -> VisitorModeSettingsOut:

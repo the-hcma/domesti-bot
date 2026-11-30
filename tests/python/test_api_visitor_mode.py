@@ -82,6 +82,20 @@ def test_put_visitor_mode_switch_persists_and_keeps_the_selection_unsaved(tmp_pa
     assert record.selection_saved is False
 
 
+def test_put_visitor_mode_switch_off_still_saves_when_the_roster_cannot_be_read(tmp_path: Path) -> None:
+    cache = tmp_path / "ui.sqlite"
+    save_visitor_mode_enabled(cache, enabled=True)
+    client = _client(cache)
+    with (
+        patch.object(runtime, "device_state", MagicMock()),
+        patch("app.api.rules_routes.build_ui_state", side_effect=RuntimeError("Sonos roster unreadable")),
+    ):
+        response = client.put(_ROUTE, json={"enabled": False})
+    assert response.status_code == HTTPStatus.OK
+    assert response.json()["enabled"] is False
+    assert load_visitor_mode_state(cache).enabled is False
+
+
 def test_put_visitor_mode_selection_before_discovery_is_a_conflict(tmp_path: Path) -> None:
     cache = tmp_path / "ui.sqlite"
     client = _client(cache)
