@@ -159,8 +159,14 @@ def default_light_device_ids(devices: Iterable[UIDeviceOut]) -> frozenset[str]:
 
 
 def effective_selection(record: VisitorModeStateRecord, devices: Iterable[UIDeviceOut]) -> frozenset[str]:
-    """Return the ids visitor mode protects: the saved choice plus new lights, or the lights before any save."""
+    """Return the ids visitor mode protects: the saved choice plus new lights, or the lights before any save.
+
+    An unreadable stored selection protects the whole roster (see :func:`load_visitor_mode_gate`), so the checklist
+    and the counts show every live device as protected.
+    """
     roster = list(devices)
+    if record.selection_unreadable:
+        return frozenset(normalize_visitor_device_id(device.id) for device in roster)
     if not record.selection_saved:
         return default_light_device_ids(roster)
     return record.selected_device_ids | new_light_device_ids(record, roster)

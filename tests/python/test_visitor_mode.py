@@ -411,6 +411,19 @@ def test_load_gate_fails_closed_when_the_roster_cannot_be_read(tmp_path: Path) -
     assert not gate.skips(_action(_KITCHEN_LAMP_ID, RuleDeviceActionType.TURN_ON))
 
 
+def test_summary_counts_every_live_device_when_the_stored_selection_is_unreadable() -> None:
+    record = VisitorModeStateRecord(
+        enabled=True,
+        known_device_ids=frozenset(),
+        selected_device_ids=frozenset(),
+        selection_saved=True,
+        updated_at=None,
+        selection_unreadable=True,
+    )
+    summary = build_ui_visitor_mode(record, _roster())
+    assert summary.protected_device_count == len(selectable_devices(_roster()))
+
+
 def test_gate_protects_everything_when_the_stored_selection_is_unreadable(tmp_path: Path) -> None:
     cache = tmp_path / "cache.sqlite"
     save_visitor_mode_enabled(cache, enabled=True)
