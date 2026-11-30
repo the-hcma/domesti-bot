@@ -794,3 +794,62 @@ def test_settings_input_rejects_bare_mac_and_unknown_family_entries() -> None:
     assert VisitorModeSettingsIn(selected_device_ids=[_KITCHEN_LAMP_KEY.upper()]).selected_device_ids == [
         _KITCHEN_LAMP_KEY.upper()
     ]
+
+
+def test_gate_prefers_an_exact_device_id_over_a_label_that_names_another_device() -> None:
+    # The lamp's label is the plug's MAC; an off action that names the plug by its id must reach the plug only.
+    lamp = _device(_KITCHEN_LAMP_ID, _COFFEE_PLUG_ID)
+    plug = _device(_COFFEE_PLUG_ID, "Coffee maker")
+    gate = build_visitor_mode_gate([lamp, plug], frozenset({_KITCHEN_LAMP_KEY}))
+    assert gate.skipped_device_id(_action(_COFFEE_PLUG_ID, RuleDeviceActionType.TURN_OFF)) is None
+    assert gate.skipped_device_id(_action(_KITCHEN_LAMP_ID, RuleDeviceActionType.TURN_OFF)) == _KITCHEN_LAMP_ID
+
+
+def test_gate_follows_the_device_the_resolver_names_over_the_label_index() -> None:
+    # "Kitchen" is the plug's label, but dispatch resolves it to the selected lamp; the gate must agree with dispatch.
+    lamp = _device(_KITCHEN_LAMP_ID, "Kitchen lamp")
+    plug = _device(_COFFEE_PLUG_ID, "Kitchen")
+    gate = build_visitor_mode_gate([lamp, plug], frozenset({_KITCHEN_LAMP_KEY}))
+    action = _action("Kitchen", RuleDeviceActionType.TURN_OFF)
+    assert gate.skipped_device_id(action, resolved_device_id=_KITCHEN_LAMP_ID) == _KITCHEN_LAMP_ID
+    assert gate.skipped_device_id(action, resolved_device_id=_COFFEE_PLUG_ID) is None
+
+
+@pytest.mark.asyncio
+async def test_dispatch_skips_the_device_its_resolver_names(tmp_path: Path) -> None:
+    cache = tmp_path / "cache.sqlite"
+    save_visitor_mode_enabled(cache, enabled=True)
+    lamp = _FakeKasa("192.168.1.10", _KITCHEN_LAMP_ID, "Kitchen lamp", is_on=True)
+    plug = _FakeKasa("192.168.1.11", _COFFEE_PLUG_ID, "Kitchen", is_on=True)
+    state = _device_state([lamp, plug], cache_path=cache)
+    roster = [_device(_KITCHEN_LAMP_ID, "Kitchen lamp", compact_icon="lamp"), _device(_COFFEE_PLUG_ID, "Kitchen")]
+    with (
+        patch("app.rule_actions.build_ui_state", return_value=_ui_state(roster)),
+        patch("app.rule_actions._resolve_backend_identifier", return_value=_KITCHEN_LAMP_ID),
+    ):
+        result = await dispatch_rule_device_actions(state, [_action("Kitchen", RuleDeviceActionType.TURN_OFF)])
+    assert lamp.calls == []
+    assert plug.calls == []
+    assert result.action_outcomes[0].skipped_reason == RuleActionSkipReason.VISITOR_MODE
+    assert result.action_outcomes[0].device_id == _KITCHEN_LAMP_ID
+
+
+def test_unchecking_an_absent_device_keeps_it_unchecked_when_it_returns(tmp_path: Path) -> None:
+    cache = tmp_path / "cache.sqlite"
+    gone_id = "aa:bb:cc:dd:ee:99"
+    gone_key = visitor_device_key(DeviceFamilyId.KASA, gone_id)
+    returned = [*_roster(), _device(gone_id, "Hall lamp", compact_icon="lamp")]
+    # The operator had the absent lamp checked, then unchecked it while it was away.
+    save_visitor_mode_update(
+        cache,
+        VisitorModeSettingsIn(selected_device_ids=[_KITCHEN_LAMP_KEY, gone_key]),
+        _roster(),
+    )
+    save_visitor_mode_update(
+        cache,
+        VisitorModeSettingsIn(selected_device_ids=[_KITCHEN_LAMP_KEY]),
+        _roster(),
+    )
+    record = load_visitor_mode_state(cache)
+    assert gone_key not in effective_selection(record, returned)
+    assert new_light_device_ids(record, returned) == frozenset()

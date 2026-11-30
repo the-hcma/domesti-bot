@@ -51,26 +51,34 @@ VISITOR_MODE_SKIP_STATUS_VERB_TEMPLATE = "{verb} {device}"
 class VisitorModeGate:
     """The devices automations must not turn off while visitor mode is on.
 
-    ``protect_all`` (set when the roster cannot be read) skips every off-direction action. ``roster_ids`` maps
-    ``(family_id, name)`` to the normalized device ids that name resolves to, where a name is a device's own id,
-    its label or its host. ``selected_device_ids`` holds family-qualified keys (:func:`visitor_device_key`);
-    ``protected_families`` are the families holding at least one selected device.
+    ``protect_all`` (set when the roster cannot be read) skips every off-direction action. ``roster_device_ids``
+    holds ``(family_id, device_id)`` for every roster device, and ``roster_ids`` maps ``(family_id, name)`` to the
+    normalized device ids a label or host resolves to. ``selected_device_ids`` holds family-qualified keys
+    (:func:`visitor_device_key`); ``protected_families`` are the families holding at least one selected device.
     """
 
     protected_families: frozenset[str]
     roster_ids: Mapping[tuple[str, str], frozenset[str]]
     selected_device_ids: frozenset[str]
     protect_all: bool = False
+    roster_device_ids: frozenset[tuple[str, str]] = frozenset()
 
-    def skipped_device_id(self, action: RuleDeviceActionOut) -> str | None:
+    def skipped_device_id(
+        self,
+        action: RuleDeviceActionOut,
+        *,
+        resolved_device_id: str | None = None,
+    ) -> str | None:
         """Return the id to record when ``action`` must not run, or ``None`` when it may run.
 
-        A rule may name a device by its MAC, its label, or a backend alias (a Kasa host, a Sonos RINCON id, a
-        Tailwind hub MAC). Only a name that resolves to roster devices *all unselected* lets the action run. A
-        name that matches nothing in the roster might be an alias for a protected device, so it is skipped while
-        its family holds one (fail closed); a label shared by several devices is skipped if any of them is selected.
-        Matching is within the action's family, so a same-named device in another family is never protected by it.
-        The recorded id is the roster's MAC when the name resolves to a selected device, else the name as given.
+        ``resolved_device_id`` is the canonical id dispatch resolves the name to (the same resolver dispatch uses), or
+        ``None`` when that resolution fails. The gate decides on that device when it is on the roster, so the gate and
+        dispatch cannot disagree about which device an action reaches. Otherwise an exact device id on the roster wins
+        over a label or host that happens to equal it. A name that matches nothing in the roster might be an alias for a
+        protected device, so it is skipped while its family holds one (fail closed); a label shared by several devices
+        is skipped if any of them is selected. Matching is within the action's family, so a same-named device in
+        another family is never protected by it. The recorded id is the device the name resolves to when it is selected,
+        else the name as given.
         """
         if action.action.direction() != RuleActionDirection.OFF:
             return None
@@ -79,7 +87,7 @@ class VisitorModeGate:
         family = action.family_id.value
         if family not in self.protected_families:
             return None
-        candidates = self.roster_ids.get((family, normalize_visitor_device_id(action.device_id)))
+        candidates = self._named_device_ids(family, action.device_id, resolved_device_id)
         if candidates is None:
             return action.device_id
         protected = {
@@ -89,9 +97,20 @@ class VisitorModeGate:
             return None
         return min(protected)
 
-    def skips(self, action: RuleDeviceActionOut) -> bool:
+    def skips(self, action: RuleDeviceActionOut, *, resolved_device_id: str | None = None) -> bool:
         """Return whether ``action`` must not run (see :meth:`skipped_device_id`)."""
-        return self.skipped_device_id(action) is not None
+        return self.skipped_device_id(action, resolved_device_id=resolved_device_id) is not None
+
+    def _named_device_ids(self, family: str, name: str, resolved_device_id: str | None) -> frozenset[str] | None:
+        """Return the roster device ids an action names, or ``None`` when the name matches nothing on the roster."""
+        if resolved_device_id is not None:
+            resolved = normalize_visitor_device_id(resolved_device_id)
+            if (family, resolved) in self.roster_device_ids:
+                return frozenset({resolved})
+        normalized = normalize_visitor_device_id(name)
+        if (family, normalized) in self.roster_device_ids:
+            return frozenset({normalized})
+        return self.roster_ids.get((family, normalized))
 
 
 def build_ui_visitor_mode(record: VisitorModeStateRecord, devices: Iterable[UIDeviceOut]) -> UIVisitorModeOut:
@@ -112,7 +131,7 @@ def build_visitor_mode_gate(
     keyed: dict[tuple[str, str], set[str]] = {}
     for device in roster:
         device_id = normalize_visitor_device_id(device.id)
-        names = {device_id, normalize_visitor_device_id(device.label)}
+        names = {normalize_visitor_device_id(device.label)}
         if device.host:
             names.add(normalize_visitor_device_id(device.host))
         for name in names:
@@ -123,6 +142,7 @@ def build_visitor_mode_gate(
             for device in roster
             if visitor_device_key(device.family_id, device.id) in selected_device_keys
         ),
+        roster_device_ids=frozenset((device.family_id, normalize_visitor_device_id(device.id)) for device in roster),
         roster_ids={name_key: frozenset(ids) for name_key, ids in keyed.items()},
         selected_device_ids=selected_device_keys,
     )
@@ -255,7 +275,9 @@ def save_visitor_mode_update(
     if body.selected_device_ids is not None:
         previous = load_visitor_mode_state(cache_path)
         roster_keys = {visitor_device_key(device.family_id, device.id) for device in selectable_devices(devices)}
-        known_device_ids = previous.known_device_ids | roster_keys
+        # A device checked before this save is known even while it is away: the operator may uncheck it now,
+        # and that choice must survive its return.
+        known_device_ids = previous.known_device_ids | roster_keys | previous.selected_device_ids
         selected_device_ids = frozenset(_normalized_key(raw) for raw in body.selected_device_ids)
     store_save_update(
         cache_path,
@@ -270,8 +292,29 @@ def selectable_devices(devices: Iterable[UIDeviceOut]) -> list[UIDeviceOut]:
     return [device for device in devices if device.kind != UiDeviceKind.OCCUPANCY]
 
 
-def visitor_skip_status_detail(outcomes: Iterable[RuleDeviceActionOutcome]) -> str | None:
-    """Return the rule status text for actions skipped by visitor mode, or ``None`` when none were."""
+def restored_visitor_skip_actions(detail: str | None) -> str | None:
+    """Return the action list of a stored visitor-mode status, or ``None`` when it is not one complete status.
+
+    A status truncated to its length limit has lost its closing text and is not restored.
+    """
+    if detail is None:
+        return None
+    prefix, suffix = VISITOR_MODE_SKIP_STATUS_TEMPLATE.split("{actions}")
+    if len(detail) <= len(prefix) + len(suffix) or not detail.startswith(prefix) or not detail.endswith(suffix):
+        return None
+    return detail[len(prefix) : len(detail) - len(suffix)]
+
+
+def visitor_skip_status_detail(
+    outcomes: Iterable[RuleDeviceActionOutcome],
+    *,
+    restored_actions: str | None = None,
+) -> str | None:
+    """Return the rule status text for actions skipped by visitor mode, or ``None`` when none were.
+
+    ``restored_actions`` is an action list stored before a restart (see :func:`restored_visitor_skip_actions`) that
+    comes first in the text.
+    """
     parts = [
         VISITOR_MODE_SKIP_STATUS_VERB_TEMPLATE.format(
             device=format_device_display(outcome.device_id, outcome.display_name),
@@ -280,6 +323,8 @@ def visitor_skip_status_detail(outcomes: Iterable[RuleDeviceActionOutcome]) -> s
         for outcome in outcomes
         if outcome.skipped_reason == RuleActionSkipReason.VISITOR_MODE
     ]
+    if restored_actions:
+        parts.insert(0, restored_actions)
     if not parts:
         return None
     return VISITOR_MODE_SKIP_STATUS_TEMPLATE.format(actions=", ".join(parts))

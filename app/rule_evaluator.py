@@ -180,7 +180,7 @@ from app.time_display import format_local_with_utc
 from app.together_tracker import TogetherKey, TogetherTracker, format_together_event
 from app.users_together import STATIONARY_REPORT_WINDOW_S, TogetherParams, UnknownReason
 from app.vacation_mode import tick_vacation_mode
-from app.visitor_mode import visitor_skip_status_detail
+from app.visitor_mode import restored_visitor_skip_actions, visitor_skip_status_detail
 from app.wifi_home_presence import (
     history_row_geofence_inside,
     wifi_home_geofence_ids,
@@ -273,6 +273,7 @@ class _RuleRuntimeState:
     schedule_materialized_for: date | None = None
     visitor_skip_fire_at: float | None = None
     visitor_skip_outcomes: list[RuleDeviceActionOutcome] = field(default_factory=list)
+    visitor_skip_restored_actions: str | None = None
 
 
 class RuleEvaluator:
@@ -1642,6 +1643,7 @@ class RuleEvaluator:
         # stays "fired" so cooldowns and dwell episodes are consumed once, and the skip is shown beside it.
         runtime.visitor_skip_fire_at = fire_at
         runtime.visitor_skip_outcomes = list(dispatch_result.action_outcomes)
+        runtime.visitor_skip_restored_actions = None
         visitor_skip_detail = visitor_skip_status_detail(runtime.visitor_skip_outcomes)
         runtime.last_skip_detail = (
             visitor_skip_detail[:_LAST_SKIP_DETAIL_MAX_CHARS] if visitor_skip_detail is not None else None
@@ -1926,10 +1928,19 @@ class RuleEvaluator:
         if runtime.last_outcome != RuleEvaluationOutcome.FIRED.value or runtime.last_fired_at != fire_at:
             return
         if runtime.visitor_skip_fire_at != fire_at:
+            # After a restart the accumulator is empty, but the stored status may already list this fire's skips.
             runtime.visitor_skip_fire_at = fire_at
             runtime.visitor_skip_outcomes = []
+            runtime.visitor_skip_restored_actions = (
+                restored_visitor_skip_actions(runtime.last_skip_detail)
+                if runtime.last_skip_reason == RuleActionSkipReason.VISITOR_MODE.value
+                else None
+            )
         runtime.visitor_skip_outcomes.extend(outcomes)
-        detail = visitor_skip_status_detail(runtime.visitor_skip_outcomes)
+        detail = visitor_skip_status_detail(
+            runtime.visitor_skip_outcomes,
+            restored_actions=runtime.visitor_skip_restored_actions,
+        )
         runtime.last_skip_detail = detail[:_LAST_SKIP_DETAIL_MAX_CHARS] if detail is not None else None
         runtime.last_skip_reason = RuleActionSkipReason.VISITOR_MODE.value
         try:

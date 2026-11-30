@@ -171,6 +171,7 @@ class DomestiBotController {
   // A refresh requested while another is in flight runs once more after it, so a snapshot taken before a
   // write (visitor mode, for one) cannot be the last thing rendered.
   private refreshQueued = false;
+  private visitorModeWriting = false;
   private pollTimer: number | null = null;
   // Keyed by ``familyId\u0000deviceId``. Survives across polls so the
   // tile keeps showing the predicted state even when the backend
@@ -556,11 +557,18 @@ class DomestiBotController {
   }
 
   private async onToggleVisitorMode(next: boolean): Promise<void> {
+    // One write at a time: a superseded write could commit last and undo the latest choice.
+    if (this.visitorModeWriting) {
+      return;
+    }
+    this.visitorModeWriting = true;
     try {
       await api.putVisitorModeSettings({ enabled: next });
     } catch (err) {
       const detail = err instanceof HttpError ? err.detail : String(err);
       showErrorToast(`Could not change visitor mode: ${detail}`);
+    } finally {
+      this.visitorModeWriting = false;
     }
     await this.refresh();
   }

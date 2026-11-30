@@ -981,7 +981,20 @@ def _visitor_mode_skipped_device_id(state: DeviceManagersState, action: RuleDevi
     except Exception:
         _LOGGER.exception("[rules] could not read visitor mode; running device actions as usual")
         return None
-    return None if gate is None else gate.skipped_device_id(action)
+    if gate is None:
+        return None
+    return gate.skipped_device_id(action, resolved_device_id=_visitor_mode_resolved_device_id(state, action))
+
+
+def _visitor_mode_resolved_device_id(state: DeviceManagersState, action: RuleDeviceActionOut) -> str | None:
+    """Return the canonical id dispatch will act on for ``action``, or ``None`` when its name does not resolve.
+
+    Uses the same resolver :func:`dispatch_device_action` calls, so the visitor gate and dispatch agree on the device.
+    """
+    try:
+        return _resolve_backend_identifier(state, family_id=action.family_id, device_id=action.device_id)
+    except (NotInitializedError, RuleActionDispatchError):
+        return None
 
 
 def _visitor_mode_skip_outcome(

@@ -42,34 +42,56 @@ function rowText(device: VisitorModeDeviceOut): string {
   return device.is_new ? `${name} (new)` : name;
 }
 
-/** Mount the panel into ``container``. Phone widths get the read-only variant. */
+/**
+ * Mount the panel into ``container``. Phone widths get the read-only variant; when the layout crosses the
+ * breakpoint while the panel is open, the other variant is mounted in its place. The listener removes itself on
+ * the first change after the container has left the page.
+ */
 export async function mountVisitorModeSettingsPanel(
   container: HTMLElement,
 ): Promise<void> {
-  container.replaceChildren();
-  const status = document.createElement("p");
-  status.className = "settings-dialog-status";
-  status.hidden = true;
-  const showStatusMessage = (
-    message: string,
-    tone: ToastVariant = ToastVariant.Info,
-  ): void => {
-    setSettingsDialogStatus(status, message, tone);
+  const layout = window.matchMedia(COMPACT_LAYOUT_MQ);
+  let mountedCompact = layout.matches;
+
+  const mountVariant = async (compact: boolean): Promise<void> => {
+    mountedCompact = compact;
+    container.replaceChildren();
+    const status = document.createElement("p");
+    status.className = "settings-dialog-status";
+    status.hidden = true;
+    const showStatusMessage = (
+      message: string,
+      tone: ToastVariant = ToastVariant.Info,
+    ): void => {
+      setSettingsDialogStatus(status, message, tone);
+    };
+
+    const lead = document.createElement("p");
+    lead.className = "settings-dialog-lead";
+    lead.textContent = VISITOR_MODE_PANEL_LEAD;
+
+    const summary = document.createElement("p");
+    summary.className = "visitor-mode-summary";
+    container.append(lead, summary, status);
+
+    if (compact) {
+      await mountReadOnly(container, summary, showStatusMessage);
+      return;
+    }
+    await mountEditable(container, summary, showStatusMessage);
   };
 
-  const lead = document.createElement("p");
-  lead.className = "settings-dialog-lead";
-  lead.textContent = VISITOR_MODE_PANEL_LEAD;
-
-  const summary = document.createElement("p");
-  summary.className = "visitor-mode-summary";
-  container.append(lead, summary, status);
-
-  if (window.matchMedia(COMPACT_LAYOUT_MQ).matches) {
-    await mountReadOnly(container, summary, showStatusMessage);
-    return;
-  }
-  await mountEditable(container, summary, showStatusMessage);
+  const onLayoutChange = (): void => {
+    if (!container.isConnected) {
+      layout.removeEventListener("change", onLayoutChange);
+      return;
+    }
+    if (layout.matches !== mountedCompact) {
+      void mountVariant(layout.matches);
+    }
+  };
+  layout.addEventListener("change", onLayoutChange);
+  await mountVariant(layout.matches);
 }
 
 async function mountEditable(

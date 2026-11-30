@@ -7,6 +7,8 @@ from http import HTTPStatus
 from pathlib import Path
 from unittest.mock import MagicMock, PropertyMock, patch
 
+import httpx
+import pytest
 from fastapi.testclient import TestClient
 
 from app.api.app import create_app
@@ -209,3 +211,19 @@ def test_ui_state_route_carries_the_visitor_mode_summary(tmp_path: Path) -> None
         response = client.get("/v1/ui/state")
     assert response.status_code == HTTPStatus.OK
     assert response.json()["visitor_mode"] == {"enabled": True, "protected_device_count": 2}
+
+
+@pytest.mark.asyncio
+async def test_visitor_mode_route_is_served_through_the_asgi_app_with_httpx_async_client(tmp_path: Path) -> None:
+    cache = tmp_path / "ui.sqlite"
+    app = create_app(argparse.Namespace(discovery_cache=str(cache), tailwind_token=None))
+    with (
+        patch("app.api.rules_routes._visitor_mode_roster", return_value=_roster()),
+        patch.object(runtime, "device_state", MagicMock()),
+    ):
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            saved = await client.put(_ROUTE, json={"selected_device_ids": [_PORCH_KEY]})
+            read = await client.get(_ROUTE)
+    assert saved.status_code == HTTPStatus.OK
+    assert read.status_code == HTTPStatus.OK
+    assert {row["id"] for row in read.json()["devices"] if row["selected"]} == {_PORCH_KEY}

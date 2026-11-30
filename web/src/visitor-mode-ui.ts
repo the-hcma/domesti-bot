@@ -62,6 +62,9 @@ export function createVisitorModeHeaderToggle(options: {
     : "Turn on visitor mode so automations leave the chosen devices on";
   toggle.append(createVisitorsIcon(18), document.createTextNode(VISITOR_MODE_TOGGLE_LABEL));
   toggle.addEventListener("click", () => {
+    // Disabled until the dashboard re-renders after the write, so a second click cannot send a value
+    // computed from the same snapshot.
+    toggle.disabled = true;
     options.onToggle(!options.enabled);
   });
 
