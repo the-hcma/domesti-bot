@@ -49,7 +49,7 @@ dependencies = [
     "astral>=3.2",
     "asttokens==3.0.2",
     "asyncclick==8.4.2.1",
-    "certifi>=2026.10.23",
+    "certifi>=2026.11.20",
     "cffi>=2.1.1",
     "charset-normalizer>=3.5.2",
     "click>=8.5.1",
