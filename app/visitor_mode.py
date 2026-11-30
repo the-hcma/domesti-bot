@@ -15,7 +15,7 @@ person reads them.
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 
 from app.api.schemas import (
@@ -45,25 +45,30 @@ VISITOR_MODE_SKIP_STATUS_VERB_TEMPLATE = "{verb} {device}"
 class VisitorModeGate:
     """The devices automations must not turn off while visitor mode is on.
 
-    ``label_to_device_ids`` maps ``(family_id, normalized label)`` to every roster id with that label in that
-    family, because a rule may name a device by label and the dispatcher resolves labels within one family.
+    ``roster_ids`` maps ``(family_id, key)`` to the roster ids that key names, where a key is a device's own id or
+    its label, both normalized. ``protected_families`` are the families holding at least one selected device.
     """
 
+    protected_families: frozenset[str]
+    roster_ids: Mapping[tuple[str, str], frozenset[str]]
     selected_device_ids: frozenset[str]
-    label_to_device_ids: Mapping[tuple[str, str], frozenset[str]] = field(default_factory=dict)
 
     def skips(self, action: RuleDeviceActionOut) -> bool:
-        """Return whether ``action`` must not run: an *off*-direction action on a selected device.
+        """Return whether ``action`` must not run: an *off*-direction action that could reach a selected device.
 
-        A rule may name its device by label instead of MAC (validation warns, the dispatcher accepts it). A label
-        shared by several devices in the family is ambiguous, so the action is skipped when any of them is selected:
-        a visitor's light is never turned off by a guess.
+        A rule may name a device by its MAC, its label, or a backend alias (a Kasa host, a Sonos RINCON id, a
+        Tailwind hub MAC). Only a name that resolves to roster devices *all unselected* lets the action run. A
+        name that matches nothing in the roster might be an alias for a protected device, so it is skipped while
+        its family holds one (fail closed); a label shared by several devices is skipped if any of them is selected.
         """
         if action.action.direction() != RuleActionDirection.OFF:
             return False
-        device_id = normalize_visitor_device_id(action.device_id)
-        candidates = {device_id}
-        candidates |= self.label_to_device_ids.get((action.family_id.value, device_id), frozenset())
+        family = action.family_id.value
+        if family not in self.protected_families:
+            return False
+        candidates = self.roster_ids.get((family, normalize_visitor_device_id(action.device_id)))
+        if candidates is None:
+            return True
         return not candidates.isdisjoint(self.selected_device_ids)
 
 
@@ -73,6 +78,26 @@ def build_ui_visitor_mode(record: VisitorModeStateRecord, devices: Iterable[UIDe
     return UIVisitorModeOut(
         enabled=record.enabled,
         protected_device_count=_protected_count(effective_selection(record, roster), roster),
+    )
+
+
+def build_visitor_mode_gate(
+    devices: Iterable[UIDeviceOut],
+    selected_device_ids: frozenset[str],
+) -> VisitorModeGate:
+    """Return the gate for a live roster and the ids visitor mode protects."""
+    roster = selectable_devices(devices)
+    keyed: dict[tuple[str, str], set[str]] = {}
+    for device in roster:
+        device_id = normalize_visitor_device_id(device.id)
+        for key in (device_id, normalize_visitor_device_id(device.label)):
+            keyed.setdefault((device.family_id, key), set()).add(device_id)
+    return VisitorModeGate(
+        protected_families=frozenset(
+            device.family_id for device in roster if normalize_visitor_device_id(device.id) in selected_device_ids
+        ),
+        roster_ids={key: frozenset(ids) for key, ids in keyed.items()},
+        selected_device_ids=selected_device_ids,
     )
 
 
@@ -147,14 +172,7 @@ def load_visitor_mode_gate(
     if not record.enabled:
         return None
     roster = selectable_devices(devices_provider())
-    labels: dict[tuple[str, str], set[str]] = {}
-    for device in roster:
-        key = (device.family_id, normalize_visitor_device_id(device.label))
-        labels.setdefault(key, set()).add(normalize_visitor_device_id(device.id))
-    return VisitorModeGate(
-        label_to_device_ids={key: frozenset(ids) for key, ids in labels.items()},
-        selected_device_ids=effective_selection(record, roster),
-    )
+    return build_visitor_mode_gate(roster, effective_selection(record, roster))
 
 
 def new_light_device_ids(record: VisitorModeStateRecord, devices: Iterable[UIDeviceOut]) -> frozenset[str]:

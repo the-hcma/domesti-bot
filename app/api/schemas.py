@@ -2916,7 +2916,9 @@ class VisitorModeDeviceOut(BaseModel):
     )
     compact_icon: str | None = Field(default=None, description="Compact tile icon key, when the device is live.")
     family_id: str | None = Field(default=None, description="Device family, or null for an unavailable id.")
-    id: str = Field(..., description="Normalized MAC device id (the stored and compared value).")
+    id: str = Field(
+        ..., description="Normalized device id: the MAC address (a Tailwind door is its hub MAC and door id)."
+    )
     is_light: bool = Field(
         default=False,
         description="True when the device looks like a light (the default selection).",

@@ -1,8 +1,12 @@
 // Visitor mode settings panel (Automations hub).
+//
+// Desktop: the switch and the device checklist, with Save. Phone widths: a read-only summary of the
+// devices that are protected. Visitor mode is changed on a computer only, so no toggle or checklist is
+// rendered there.
 
-import { HttpError } from "./api.js";
+import { api, HttpError } from "./api.js";
 import { ToastVariant } from "./closed-sets.js";
-import type { RulesDataSource } from "./rules-data-source.js";
+import { COMPACT_LAYOUT_MQ } from "./layout-media.js";
 import { formatDeviceDisplay } from "./rule-summary.js";
 import { setSettingsDialogStatus } from "./settings-status.js";
 import type { VisitorModeDeviceOut, VisitorModeSettingsOut } from "./types.js";
@@ -12,6 +16,8 @@ export const VISITOR_MODE_PANEL_LEAD =
   "While visitor mode is on, automations will not turn off, pause or close the devices checked below, so lights stay on while you have visitors. Automations that turn things on or open them (the garage, for example) still run, your own taps in the dashboard always work, and notification emails still go out saying what was not done. Visitor mode never switches itself off: turn it off when your visitors leave.";
 export const VISITOR_MODE_PANEL_LIGHTS_HINT =
   "Lights are checked until you save your own choice. A light discovered later is checked for you and marked new.";
+export const VISITOR_MODE_PANEL_PHONE_NOTE =
+  "Visitor mode is changed from a computer. This phone shows its current state only.";
 
 function describeCount(settings: VisitorModeSettingsOut): string {
   const count = settings.protected_device_count;
@@ -36,9 +42,9 @@ function rowText(device: VisitorModeDeviceOut): string {
   return device.is_new ? `${name} (new)` : name;
 }
 
+/** Mount the panel into ``container``. Phone widths get the read-only variant. */
 export async function mountVisitorModeSettingsPanel(
   container: HTMLElement,
-  dataSource: RulesDataSource,
 ): Promise<void> {
   container.replaceChildren();
   const status = document.createElement("p");
@@ -51,23 +57,26 @@ export async function mountVisitorModeSettingsPanel(
     setSettingsDialogStatus(status, message, tone);
   };
 
-  let current: VisitorModeSettingsOut | null = null;
-  try {
-    current = await dataSource.getVisitorModeSettings();
-  } catch (err) {
-    showStatusMessage(
-      `Could not load visitor mode: ${formatError(err)}`,
-      ToastVariant.Error,
-    );
-  }
-
   const lead = document.createElement("p");
   lead.className = "settings-dialog-lead";
   lead.textContent = VISITOR_MODE_PANEL_LEAD;
 
   const summary = document.createElement("p");
   summary.className = "visitor-mode-summary";
+  container.append(lead, summary, status);
 
+  if (window.matchMedia(COMPACT_LAYOUT_MQ).matches) {
+    await mountReadOnly(container, summary, showStatusMessage);
+    return;
+  }
+  await mountEditable(container, summary, showStatusMessage);
+}
+
+async function mountEditable(
+  container: HTMLElement,
+  summary: HTMLElement,
+  showStatusMessage: (message: string, tone?: ToastVariant) => void,
+): Promise<void> {
   const form = document.createElement("form");
   form.className = "visitor-mode-form";
   form.noValidate = true;
@@ -98,7 +107,7 @@ export async function mountVisitorModeSettingsPanel(
   actions.append(saveBtn);
 
   form.append(enabledRow, devicesField, actions);
-  container.append(lead, summary, status, form);
+  container.append(form);
 
   let deviceChecks = new Map<string, HTMLInputElement>();
   let busy = false;
@@ -112,7 +121,6 @@ export async function mountVisitorModeSettingsPanel(
   };
 
   const render = (settings: VisitorModeSettingsOut): void => {
-    current = settings;
     enabledCb.checked = settings.enabled;
     summary.textContent = describeCount(settings);
     deviceChecks = new Map();
@@ -137,11 +145,16 @@ export async function mountVisitorModeSettingsPanel(
     syncBusy();
   };
 
-  if (current !== null) {
-    render(current);
-  } else {
+  try {
+    render(await api.fetchVisitorModeSettings());
+  } catch (err) {
+    showStatusMessage(
+      `Could not load visitor mode: ${formatError(err)}`,
+      ToastVariant.Error,
+    );
     saveBtn.disabled = true;
     enabledCb.disabled = true;
+    return;
   }
 
   form.addEventListener("submit", (event) => {
@@ -152,8 +165,8 @@ export async function mountVisitorModeSettingsPanel(
     busy = true;
     syncBusy();
     showStatusMessage("Saving…", ToastVariant.Info);
-    void dataSource
-      .saveVisitorModeSettings({
+    void api
+      .putVisitorModeSettings({
         enabled: enabledCb.checked,
         selected_device_ids: selectedIds,
       })
@@ -172,4 +185,35 @@ export async function mountVisitorModeSettingsPanel(
         syncBusy();
       });
   });
+}
+
+async function mountReadOnly(
+  container: HTMLElement,
+  summary: HTMLElement,
+  showStatusMessage: (message: string, tone?: ToastVariant) => void,
+): Promise<void> {
+  const note = document.createElement("p");
+  note.className = "settings-dialog-help";
+  note.textContent = VISITOR_MODE_PANEL_PHONE_NOTE;
+  container.append(note);
+  try {
+    const settings = await api.fetchVisitorModeSettings();
+    summary.textContent = describeCount(settings);
+    const protectedRows = settings.devices.filter((device) => device.selected);
+    if (protectedRows.length > 0) {
+      const list = document.createElement("ul");
+      list.className = "visitor-mode-device-list";
+      for (const device of protectedRows) {
+        const item = document.createElement("li");
+        item.textContent = rowText(device);
+        list.append(item);
+      }
+      container.append(list);
+    }
+  } catch (err) {
+    showStatusMessage(
+      `Could not load visitor mode: ${formatError(err)}`,
+      ToastVariant.Error,
+    );
+  }
 }

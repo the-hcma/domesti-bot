@@ -19,7 +19,6 @@ import {
   type UserLocationOut,
   type UserOut,
   type VacationModeSettingsStatusOut,
-  type VisitorModeSettingsOut,
 } from "./types.js";
 
 export interface MockSmtpConfig {
@@ -69,7 +68,6 @@ export interface MockStoreSeed {
   smtp_config: MockSmtpConfig | null;
   smtp_last_test_recipient: string | null;
   vacation_mode: VacationModeSettingsStatusOut;
-  visitor_mode: VisitorModeSettingsOut;
   my_tracks_user_catalog: UserOut[];
   my_tracks_geofence_catalog: GeofenceOut[];
   my_tracks_settings: MockMyTracksSettings | null;
@@ -235,36 +233,6 @@ export function createMockStoreSeed(): MockStoreSeed {
       notification_emails: ["operator@example.com"],
       notify_on_transition: true,
       user_ids: ["henrique", "kristen"],
-    },
-    visitor_mode: {
-      devices: [
-        {
-          available: true,
-          compact_icon: "lamp",
-          family_id: DeviceFamilyId.Kasa,
-          id: "aa:bb:cc:dd:ee:01",
-          is_light: true,
-          is_new: false,
-          kind: UIDeviceKind.Switch,
-          label: "Living room lamp",
-          selected: true,
-        },
-        {
-          available: true,
-          compact_icon: "outlet",
-          family_id: DeviceFamilyId.Kasa,
-          id: "aa:bb:cc:dd:ee:02",
-          is_light: false,
-          is_new: false,
-          kind: UIDeviceKind.Switch,
-          label: "Coffee maker",
-          selected: false,
-        },
-      ],
-      enabled: false,
-      protected_device_count: 1,
-      selection_saved: false,
-      updated_at: null,
     },
     smtp_config: null,
     smtp_last_test_recipient: null,

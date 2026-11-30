@@ -7,6 +7,7 @@
 import { api, HttpError, isBackendTransportFailure } from "./api.js";
 import { RulesTabId } from "./closed-sets.js";
 import { DEVICE_UNRESPONSIVE_ON_LAN, formatDeviceIdentityTooltip } from "./device-identity-tooltip.js";
+import { COMPACT_LAYOUT_MQ } from "./layout-media.js";
 import {
   createEp1HeaderOccupancyGlyph,
   createEp1HeaderStatusStrip,
@@ -58,16 +59,6 @@ import {
 } from "./visitor-mode-ui.js";
 
 const APP_ROOT_ID = "app";
-
-/** Viewport / device query for compact tiles + compact header chrome.
- *
- * Portrait phones match ``max-width: 768px``. Landscape phones often have a CSS
- * width above 768 (e.g. ~844–932) while height is phone-sized — without the
- * second clause they incorrectly get comfortable layout (one-line EP1 readings
- * and the long bulk-off sentence instead of icons).
- */
-const COMPACT_LAYOUT_MQ =
-  "(max-width: 768px), (max-height: 560px) and (hover: none) and (pointer: coarse)";
 
 /** Compact tile labels: binary-search bounds for fitted label size (px). */
 const COMPACT_LABEL_FONT_MIN_PX = 11;

@@ -40,8 +40,8 @@ from app.rule_notification import (
 from app.visitor_mode import (
     VISITOR_MODE_SKIP_STATUS_TEMPLATE,
     VISITOR_MODE_SKIP_STATUS_VERB_TEMPLATE,
-    VisitorModeGate,
     build_ui_visitor_mode,
+    build_visitor_mode_gate,
     build_visitor_mode_settings,
     default_light_device_ids,
     effective_selection,
@@ -339,7 +339,7 @@ def test_ui_summary_reports_the_switch_and_live_protected_count() -> None:
 
 
 def test_gate_skips_only_off_direction_actions_on_selected_devices() -> None:
-    gate = VisitorModeGate(selected_device_ids=frozenset({_KITCHEN_LAMP_ID, _GARAGE_DOOR_ID}))
+    gate = build_visitor_mode_gate(_roster(), frozenset({_KITCHEN_LAMP_ID, _GARAGE_DOOR_ID}))
     assert gate.skips(_action(_KITCHEN_LAMP_ID, RuleDeviceActionType.TURN_OFF))
     assert gate.skips(_action(_GARAGE_DOOR_ID, RuleDeviceActionType.CLOSE, family=DeviceFamilyId.TAILWIND))
     assert not gate.skips(_action(_KITCHEN_LAMP_ID, RuleDeviceActionType.TURN_ON))
@@ -348,31 +348,41 @@ def test_gate_skips_only_off_direction_actions_on_selected_devices() -> None:
 
 
 def test_gate_matches_ids_case_insensitively_and_resolves_labels() -> None:
-    gate = VisitorModeGate(
-        label_to_device_ids={(DeviceFamilyId.KASA.value, "kitchen lamp"): frozenset({_KITCHEN_LAMP_ID})},
-        selected_device_ids=frozenset({_KITCHEN_LAMP_ID}),
-    )
+    gate = build_visitor_mode_gate(_roster(), frozenset({_KITCHEN_LAMP_ID}))
     assert gate.skips(_action(_KITCHEN_LAMP_ID.upper(), RuleDeviceActionType.TURN_OFF))
     assert gate.skips(_action("Kitchen lamp", RuleDeviceActionType.TURN_OFF))
 
 
 def test_gate_resolves_labels_only_within_the_action_family() -> None:
-    gate = VisitorModeGate(
-        label_to_device_ids={(DeviceFamilyId.SONOS.value, "living room"): frozenset({_SPEAKER_ID})},
-        selected_device_ids=frozenset({_SPEAKER_ID}),
-    )
+    gate = build_visitor_mode_gate(_roster(), frozenset({_SPEAKER_ID}))
     assert not gate.skips(_action("Living room", RuleDeviceActionType.TURN_OFF, family=DeviceFamilyId.KASA))
     assert gate.skips(_action("Living room", RuleDeviceActionType.PAUSE, family=DeviceFamilyId.SONOS))
 
 
 def test_gate_skips_an_ambiguous_label_when_any_device_with_it_is_selected() -> None:
-    gate = VisitorModeGate(
-        label_to_device_ids={
-            (DeviceFamilyId.KASA.value, "porch"): frozenset({_PORCH_ID, _COFFEE_PLUG_ID}),
-        },
-        selected_device_ids=frozenset({_PORCH_ID}),
-    )
+    roster = [
+        _device(_PORCH_ID, "Porch"),
+        _device(_COFFEE_PLUG_ID, "Porch"),
+    ]
+    gate = build_visitor_mode_gate(roster, frozenset({_PORCH_ID}))
     assert gate.skips(_action("Porch", RuleDeviceActionType.TURN_OFF))
+
+
+def test_gate_fails_closed_on_an_unknown_name_in_a_protected_family() -> None:
+    # A Kasa host or other backend alias that the roster does not list might be a protected plug.
+    gate = build_visitor_mode_gate(_roster(), frozenset({_KITCHEN_LAMP_ID}))
+    assert gate.skips(_action("192.168.1.50", RuleDeviceActionType.TURN_OFF))
+    assert not gate.skips(_action("192.168.1.50", RuleDeviceActionType.TURN_ON))
+
+
+def test_gate_lets_an_unknown_name_through_when_its_family_has_no_protected_device() -> None:
+    gate = build_visitor_mode_gate(_roster(), frozenset({_KITCHEN_LAMP_ID}))
+    assert not gate.skips(_action("unknown-sensor", RuleDeviceActionType.CLOSE, family=DeviceFamilyId.TAILWIND))
+
+
+def test_gate_does_not_skip_a_roster_device_that_is_not_selected_in_a_protected_family() -> None:
+    gate = build_visitor_mode_gate(_roster(), frozenset({_KITCHEN_LAMP_ID}))
+    assert not gate.skips(_action("Porch", RuleDeviceActionType.TURN_OFF))
 
 
 def test_load_gate_is_none_when_visitor_mode_is_off_and_reads_no_roster(tmp_path: Path) -> None:

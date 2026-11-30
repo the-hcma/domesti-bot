@@ -1190,7 +1190,7 @@ class RulesHubController {
     const { mountVisitorModeSettingsPanel } = await import(
       "./visitor-mode-settings-panel.js"
     );
-    await mountVisitorModeSettingsPanel(mount, this.dataSource);
+    await mountVisitorModeSettingsPanel(mount);
   }
 
   private async renderConditionsTab(status: RulesStatusOut): Promise<void> {
