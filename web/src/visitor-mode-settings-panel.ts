@@ -108,9 +108,12 @@ async function mountEditable(
 
   form.append(enabledRow, devicesField, actions);
   container.append(form);
+  saveBtn.disabled = true;
+  enabledCb.disabled = true;
 
   let deviceChecks = new Map<string, HTMLInputElement>();
   let busy = false;
+  let loaded = false;
 
   const syncBusy = (): void => {
     saveBtn.disabled = busy;
@@ -145,20 +148,11 @@ async function mountEditable(
     syncBusy();
   };
 
-  try {
-    render(await api.fetchVisitorModeSettings());
-  } catch (err) {
-    showStatusMessage(
-      `Could not load visitor mode: ${formatError(err)}`,
-      ToastVariant.Error,
-    );
-    saveBtn.disabled = true;
-    enabledCb.disabled = true;
-    return;
-  }
-
   form.addEventListener("submit", (event) => {
     event.preventDefault();
+    if (!loaded) {
+      return;
+    }
     const selectedIds = [...deviceChecks.entries()]
       .filter(([, cb]) => cb.checked)
       .map(([id]) => id);
@@ -185,6 +179,17 @@ async function mountEditable(
         syncBusy();
       });
   });
+
+  try {
+    render(await api.fetchVisitorModeSettings());
+    loaded = true;
+  } catch (err) {
+    showStatusMessage(
+      `Could not load visitor mode: ${formatError(err)}`,
+      ToastVariant.Error,
+    );
+  }
+
 }
 
 async function mountReadOnly(

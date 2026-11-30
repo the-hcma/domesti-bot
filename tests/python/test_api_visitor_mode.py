@@ -75,10 +75,31 @@ def test_put_visitor_mode_switch_persists_and_keeps_the_selection_unsaved(tmp_pa
     assert record.selection_saved is False
 
 
+def test_put_visitor_mode_selection_before_discovery_is_a_conflict(tmp_path: Path) -> None:
+    cache = tmp_path / "ui.sqlite"
+    client = _client(cache)
+    with patch.object(runtime, "device_state", None):
+        response = client.put(_ROUTE, json={"selected_device_ids": []})
+    assert response.status_code == HTTPStatus.CONFLICT
+    assert load_visitor_mode_state(cache).selection_saved is False
+
+
+def test_put_visitor_mode_switch_before_discovery_is_accepted(tmp_path: Path) -> None:
+    cache = tmp_path / "ui.sqlite"
+    client = _client(cache)
+    with patch.object(runtime, "device_state", None):
+        response = client.put(_ROUTE, json={"enabled": True})
+    assert response.status_code == HTTPStatus.OK
+    assert load_visitor_mode_state(cache).enabled is True
+
+
 def test_put_visitor_mode_selection_is_saved_and_returned(tmp_path: Path) -> None:
     cache = tmp_path / "ui.sqlite"
     client = _client(cache)
-    with patch("app.api.rules_routes._visitor_mode_roster", return_value=_roster()):
+    with (
+        patch("app.api.rules_routes._visitor_mode_roster", return_value=_roster()),
+        patch.object(runtime, "device_state", MagicMock()),
+    ):
         saved = client.put(_ROUTE, json={"selected_device_ids": [_COFFEE_PLUG_ID]})
         again = client.get(_ROUTE)
     assert saved.status_code == HTTPStatus.OK
@@ -92,7 +113,10 @@ def test_put_visitor_mode_selection_is_saved_and_returned(tmp_path: Path) -> Non
 def test_put_visitor_mode_switch_leaves_a_saved_selection_alone(tmp_path: Path) -> None:
     cache = tmp_path / "ui.sqlite"
     client = _client(cache)
-    with patch("app.api.rules_routes._visitor_mode_roster", return_value=_roster()):
+    with (
+        patch("app.api.rules_routes._visitor_mode_roster", return_value=_roster()),
+        patch.object(runtime, "device_state", MagicMock()),
+    ):
         client.put(_ROUTE, json={"selected_device_ids": [_PORCH_ID]})
         response = client.put(_ROUTE, json={"enabled": True})
     body = response.json()

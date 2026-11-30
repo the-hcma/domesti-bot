@@ -168,6 +168,9 @@ class DomestiBotController {
   private pollTransportFailureStreak = 0;
   private static readonly POLL_TRANSPORT_FAILURES_BEFORE_VERIFY = 1;
   private refreshInFlight = false;
+  // A refresh requested while another is in flight runs once more after it, so a snapshot taken before a
+  // write (visitor mode, for one) cannot be the last thing rendered.
+  private refreshQueued = false;
   private pollTimer: number | null = null;
   // Keyed by ``familyId\u0000deviceId``. Survives across polls so the
   // tile keeps showing the predicted state even when the backend
@@ -814,6 +817,7 @@ class DomestiBotController {
 
   private async refresh(): Promise<void> {
     if (this.refreshInFlight) {
+      this.refreshQueued = true;
       return;
     }
     this.refreshInFlight = true;
@@ -832,6 +836,10 @@ class DomestiBotController {
       }
     } finally {
       this.refreshInFlight = false;
+      if (this.refreshQueued) {
+        this.refreshQueued = false;
+        void this.refresh();
+      }
     }
   }
 

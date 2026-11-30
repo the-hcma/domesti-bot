@@ -14,6 +14,7 @@ person reads them.
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -45,13 +46,15 @@ VISITOR_MODE_SKIP_STATUS_VERB_TEMPLATE = "{verb} {device}"
 class VisitorModeGate:
     """The devices automations must not turn off while visitor mode is on.
 
-    ``roster_ids`` maps ``(family_id, key)`` to the roster ids that key names, where a key is a device's own id or
-    its label, both normalized. ``protected_families`` are the families holding at least one selected device.
+    ``protect_all`` (set when the roster cannot be read) skips every off-direction action. ``roster_ids`` maps
+    ``(family_id, key)`` to the roster ids that key names, where a key is a device's own id or its label, both
+    normalized. ``protected_families`` are the families holding at least one selected device.
     """
 
     protected_families: frozenset[str]
     roster_ids: Mapping[tuple[str, str], frozenset[str]]
     selected_device_ids: frozenset[str]
+    protect_all: bool = False
 
     def skips(self, action: RuleDeviceActionOut) -> bool:
         """Return whether ``action`` must not run: an *off*-direction action that could reach a selected device.
@@ -63,6 +66,8 @@ class VisitorModeGate:
         """
         if action.action.direction() != RuleActionDirection.OFF:
             return False
+        if self.protect_all:
+            return True
         family = action.family_id.value
         if family not in self.protected_families:
             return False
@@ -171,7 +176,13 @@ def load_visitor_mode_gate(
     record = load_visitor_mode_state(cache_path)
     if not record.enabled:
         return None
-    roster = selectable_devices(devices_provider())
+    try:
+        roster = selectable_devices(devices_provider())
+    except Exception:
+        _LOGGER.exception("[visitor] could not read the device roster; protecting every off-direction action")
+        return VisitorModeGate(
+            protect_all=True, protected_families=frozenset(), roster_ids={}, selected_device_ids=frozenset()
+        )
     return build_visitor_mode_gate(roster, effective_selection(record, roster))
 
 
@@ -239,6 +250,7 @@ def visitor_skip_status_detail(outcomes: Iterable[RuleDeviceActionOutcome]) -> s
     return VISITOR_MODE_SKIP_STATUS_TEMPLATE.format(actions=", ".join(parts))
 
 
+_LOGGER = logging.getLogger(__name__)
 _ROOM_ICON_PREFIX = "room_"
 
 

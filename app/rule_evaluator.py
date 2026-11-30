@@ -7,7 +7,7 @@ import contextlib
 import logging
 import time
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Literal
@@ -271,6 +271,8 @@ class _RuleRuntimeState:
     last_skip_reason: str | None = None
     next_evaluate_at: float | None = None
     schedule_materialized_for: date | None = None
+    visitor_skip_fire_at: float | None = None
+    visitor_skip_outcomes: list[RuleDeviceActionOutcome] = field(default_factory=list)
 
 
 class RuleEvaluator:
@@ -1563,7 +1565,7 @@ class RuleEvaluator:
                 )
                 errors.extend(dispatch_result.errors)
                 probable_successes = list(dispatch_result.probable_successes)
-                if not dispatch_result.errors:
+                if not dispatch_result.errors or visitor_skip_status_detail(dispatch_result.action_outcomes):
                     performed_side_effect = True
             if delayed:
                 deferred_enqueued = self._enqueue_deferred_device_actions(rule.id, fire_at, delayed)
@@ -1638,7 +1640,9 @@ class RuleEvaluator:
         runtime.last_outcome = RuleEvaluationOutcome.FIRED.value
         # A fire can still carry skipped device actions (visitor mode keeps selected devices on): the outcome
         # stays "fired" so cooldowns and dwell episodes are consumed once, and the skip is shown beside it.
-        visitor_skip_detail = visitor_skip_status_detail(dispatch_result.action_outcomes)
+        runtime.visitor_skip_fire_at = fire_at
+        runtime.visitor_skip_outcomes = list(dispatch_result.action_outcomes)
+        visitor_skip_detail = visitor_skip_status_detail(runtime.visitor_skip_outcomes)
         runtime.last_skip_detail = (
             visitor_skip_detail[:_LAST_SKIP_DETAIL_MAX_CHARS] if visitor_skip_detail is not None else None
         )
@@ -1910,20 +1914,30 @@ class RuleEvaluator:
         fire_at: float,
         outcomes: list[RuleDeviceActionOutcome],
     ) -> None:
-        """Show the delayed actions visitor mode kept from running, for the newest fire of the rule.
+        """Add the delayed actions visitor mode kept from running to the status of the fire they belong to.
 
-        Visitor mode is checked when a delayed action comes due, after the fire. The status shows those skips
-        only while no newer fire has replaced it; the notification email lists every skipped device.
+        Visitor mode is checked when a delayed action comes due, after the fire. The status changes only while
+        the newest recorded evaluation is still that fire (no later evaluation or fire has replaced it), and
+        skips from several drains of the same fire accumulate. The notification email lists every skipped device.
         """
-        detail = visitor_skip_status_detail(outcomes)
-        if detail is None:
+        if visitor_skip_status_detail(outcomes) is None:
             return
         runtime = self._rule_state.setdefault(rule_id, _RuleRuntimeState())
-        if runtime.last_fired_at is not None and fire_at < runtime.last_fired_at:
+        if runtime.last_outcome != RuleEvaluationOutcome.FIRED.value or runtime.last_fired_at != fire_at:
             return
-        runtime.last_skip_detail = detail[:_LAST_SKIP_DETAIL_MAX_CHARS]
+        if runtime.visitor_skip_fire_at != fire_at:
+            runtime.visitor_skip_fire_at = fire_at
+            runtime.visitor_skip_outcomes = []
+        runtime.visitor_skip_outcomes.extend(outcomes)
+        detail = visitor_skip_status_detail(runtime.visitor_skip_outcomes)
+        runtime.last_skip_detail = detail[:_LAST_SKIP_DETAIL_MAX_CHARS] if detail is not None else None
         runtime.last_skip_reason = RuleActionSkipReason.VISITOR_MODE.value
-        self._persist_rule_state(rule_id)
+        try:
+            self._persist_rule_state(rule_id)
+        except Exception:
+            # The in-memory status is current; the next successful write stores it. Raising here would end the
+            # deferred-action drain after the actions already ran and before their rows are deleted.
+            _LOGGER.exception("[rules] could not store visitor-mode skip status rule_id=%s", rule_id)
 
     def _record_rule_evaluation(
         self,

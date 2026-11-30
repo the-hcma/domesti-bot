@@ -1577,7 +1577,7 @@ async def test_rule_evaluator_records_visitor_mode_skip_beside_the_fire(
                 RuleDeviceActionOut(
                     family_id=DeviceFamilyId.KASA,
                     device_id="Front door lights",
-                    action=RuleDeviceActionType.TURN_ON,
+                    action=RuleDeviceActionType.TURN_OFF,
                 ),
             ],
             "notification_emails": ["ops@example.com"],

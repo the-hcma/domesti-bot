@@ -385,6 +385,20 @@ def test_gate_does_not_skip_a_roster_device_that_is_not_selected_in_a_protected_
     assert not gate.skips(_action("Porch", RuleDeviceActionType.TURN_OFF))
 
 
+def test_load_gate_fails_closed_when_the_roster_cannot_be_read(tmp_path: Path) -> None:
+    cache = tmp_path / "cache.sqlite"
+    save_visitor_mode_enabled(cache, enabled=True)
+
+    def broken_provider() -> list[UIDeviceOut]:
+        raise RuntimeError("sonos manager not ready")
+
+    gate = load_visitor_mode_gate(cache, broken_provider)
+    assert gate is not None
+    assert gate.skips(_action(_COFFEE_PLUG_ID, RuleDeviceActionType.TURN_OFF))
+    assert gate.skips(_action(_GARAGE_DOOR_ID, RuleDeviceActionType.CLOSE, family=DeviceFamilyId.TAILWIND))
+    assert not gate.skips(_action(_KITCHEN_LAMP_ID, RuleDeviceActionType.TURN_ON))
+
+
 def test_load_gate_is_none_when_visitor_mode_is_off_and_reads_no_roster(tmp_path: Path) -> None:
     cache = tmp_path / "cache.sqlite"
     roster_reads: list[int] = []
@@ -580,14 +594,15 @@ async def test_dispatch_runs_turn_off_when_there_is_no_discovery_cache() -> None
 
 
 @pytest.mark.asyncio
-async def test_dispatch_fails_open_when_visitor_mode_cannot_be_read(tmp_path: Path) -> None:
+async def test_dispatch_fails_closed_when_the_roster_cannot_be_read(tmp_path: Path) -> None:
     cache = tmp_path / "cache.sqlite"
     save_visitor_mode_enabled(cache, enabled=True)
     lamp = _FakeKasa("192.168.1.10", _KITCHEN_LAMP_ID, "Kitchen lamp", is_on=True)
     state = _device_state([lamp], cache_path=cache)
     with patch("app.rule_actions.build_ui_state", side_effect=RuntimeError("roster unavailable")):
-        await dispatch_rule_device_actions(state, [_action(_KITCHEN_LAMP_ID, RuleDeviceActionType.TURN_OFF)])
-    assert lamp.calls == ["off"]
+        result = await dispatch_rule_device_actions(state, [_action(_KITCHEN_LAMP_ID, RuleDeviceActionType.TURN_OFF)])
+    assert lamp.calls == []
+    assert result.action_outcomes[0].skipped_reason == RuleActionSkipReason.VISITOR_MODE
 
 
 def test_outcome_json_round_trips_the_skip_reason_and_reads_old_payloads() -> None:

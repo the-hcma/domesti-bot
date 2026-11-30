@@ -312,6 +312,13 @@ async def put_rules_settings_visitor_mode(
 ) -> VisitorModeSettingsOut:
     """Turn visitor mode on or off and/or save which devices automations must not turn off."""
     cache_path = _require_discovery_cache(request)
+    if body.selected_device_ids is not None and runtime.device_state is None:
+        # An empty roster would record no device as known, so every light found later would look new and be
+        # checked again. Save the checklist only once the devices are listed.
+        raise HTTPException(
+            status_code=HTTPStatus.CONFLICT,
+            detail="Device discovery still in progress; save the device checklist once the devices are listed",
+        )
     save_visitor_mode_update(cache_path, body, _visitor_mode_roster())
     _LOGGER.info(
         "[visitor-mode] updated enabled=%s selected_device_count=%s",

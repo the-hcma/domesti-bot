@@ -51,7 +51,7 @@ from app.rule_notification import (
 )
 from app.smtp_service import SmtpDeliveryResult
 from app.sonos_device_manager import SonosDeviceManager, SonosTransitionUnavailableError
-from app.visitor_mode import VisitorModeGate, load_visitor_mode_gate
+from app.visitor_mode import load_visitor_mode_gate
 from app.vizio_device_manager import VizioDeviceManager
 
 if TYPE_CHECKING:
@@ -458,10 +458,9 @@ async def dispatch_rule_device_actions(
     errors: list[str] = []
     probable_successes: list[str] = []
     action_outcomes: list[RuleDeviceActionOutcome] = []
-    visitor_gate = _load_visitor_mode_gate(state, actions)
     for action in actions:
         before_state = snapshot_device_action_state(state, action)
-        if visitor_gate is not None and visitor_gate.skips(action):
+        if _visitor_mode_skips(state, action):
             action_outcomes.append(_visitor_mode_skip_outcome(state, action, before_state=before_state))
             continue
         try:
@@ -931,27 +930,6 @@ def snapshot_device_action_state(
             return None
 
 
-def _load_visitor_mode_gate(
-    state: DeviceManagersState,
-    actions: list[RuleDeviceActionOut],
-) -> VisitorModeGate | None:
-    """Return the visitor-mode gate when it is on and an action could be turned off; fail open on a read error."""
-    if not any(action.action.direction() == RuleActionDirection.OFF for action in actions):
-        return None
-    try:
-        return load_visitor_mode_gate(
-            state.cache_path,
-            lambda: [
-                device
-                for family in build_ui_state(state, cache_path=state.cache_path).families
-                for device in family.devices
-            ],
-        )
-    except Exception:
-        _LOGGER.exception("[rules] could not read visitor mode; running device actions as usual")
-        return None
-
-
 def _resolve_backend_identifier(
     state: DeviceManagersState,
     *,
@@ -972,6 +950,30 @@ def _resolve_backend_identifier(
             return resolve_vizio_identifier_by_label(state.vizio_mgr, device_id)
         case _:
             return None
+
+
+def _visitor_mode_skips(state: DeviceManagersState, action: RuleDeviceActionOut) -> bool:
+    """Return whether visitor mode keeps ``action`` from running.
+
+    Read for each off-direction action, so visitor mode switched on during a batch applies to the rest of it. A
+    failure to read the visitor-mode state fails open (the action runs) and is logged; a failure to read the device
+    roster fails closed inside :func:`app.visitor_mode.load_visitor_mode_gate`.
+    """
+    if action.action.direction() != RuleActionDirection.OFF:
+        return False
+    try:
+        gate = load_visitor_mode_gate(
+            state.cache_path,
+            lambda: [
+                device
+                for family in build_ui_state(state, cache_path=state.cache_path).families
+                for device in family.devices
+            ],
+        )
+    except Exception:
+        _LOGGER.exception("[rules] could not read visitor mode; running device actions as usual")
+        return False
+    return gate is not None and gate.skips(action)
 
 
 def _visitor_mode_skip_outcome(
