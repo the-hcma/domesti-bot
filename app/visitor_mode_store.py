@@ -8,6 +8,7 @@ holds every device id that existed when the selection was last saved, so a devic
 from __future__ import annotations
 
 import json
+import logging
 import time
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -18,6 +19,7 @@ from sqlalchemy.orm import Session
 from app.db.models import VisitorModeState
 from app.db.session import discovery_session, discovery_write
 
+_LOGGER = logging.getLogger(__name__)
 _VISITOR_MODE_STATE_ID = 1
 
 
@@ -30,6 +32,9 @@ class VisitorModeStateRecord:
     selected_device_ids: frozenset[str]
     selection_saved: bool
     updated_at: float | None
+    # Set when a stored id list cannot be read; the gate then protects every off-direction action until the
+    # selection is saved again, rather than reading an unreadable selection as "protect nothing".
+    selection_unreadable: bool = False
 
 
 def load_visitor_mode_state(path: Path) -> VisitorModeStateRecord:
@@ -44,12 +49,15 @@ def load_visitor_mode_state(path: Path) -> VisitorModeStateRecord:
                 selection_saved=False,
                 updated_at=None,
             )
+        known = _ids_from_json(row.known_device_ids_json, column="known devices")
+        selected = _ids_from_json(row.selected_device_ids_json, column="selected devices")
         return VisitorModeStateRecord(
             enabled=bool(row.enabled),
-            known_device_ids=_ids_from_json(row.known_device_ids_json),
-            selected_device_ids=_ids_from_json(row.selected_device_ids_json),
+            known_device_ids=known or frozenset(),
+            selected_device_ids=selected or frozenset(),
             selection_saved=bool(row.selection_saved),
             updated_at=row.updated_at,
+            selection_unreadable=known is None or selected is None,
         )
 
 
@@ -119,14 +127,16 @@ def _get_or_create_row(session: Session, *, now: float) -> VisitorModeState:
     return row
 
 
-def _ids_from_json(raw: str) -> frozenset[str]:
+def _ids_from_json(raw: str, *, column: str) -> frozenset[str] | None:
+    """Return the ids stored as a JSON list, or ``None`` (logged) when the stored value is not one."""
     try:
         payload = json.loads(raw)
     except ValueError:
-        return frozenset()
-    if not isinstance(payload, list):
-        return frozenset()
-    return frozenset(item for item in payload if isinstance(item, str))
+        payload = None
+    if not isinstance(payload, list) or not all(isinstance(item, str) for item in payload):
+        _LOGGER.error("[visitor-mode] stored %s could not be read; save the device checklist again", column)
+        return None
+    return frozenset(payload)
 
 
 def _ids_to_json(ids: Iterable[str]) -> str:

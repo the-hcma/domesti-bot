@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
+import sqlite3
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -406,6 +408,23 @@ def test_load_gate_fails_closed_when_the_roster_cannot_be_read(tmp_path: Path) -
     assert gate is not None
     assert gate.skips(_action(_COFFEE_PLUG_ID, RuleDeviceActionType.TURN_OFF))
     assert gate.skips(_action(_GARAGE_DOOR_ID, RuleDeviceActionType.CLOSE, family=DeviceFamilyId.TAILWIND))
+    assert not gate.skips(_action(_KITCHEN_LAMP_ID, RuleDeviceActionType.TURN_ON))
+
+
+def test_gate_protects_everything_when_the_stored_selection_is_unreadable(tmp_path: Path) -> None:
+    cache = tmp_path / "cache.sqlite"
+    save_visitor_mode_enabled(cache, enabled=True)
+    save_visitor_mode_selection(
+        cache,
+        known_device_ids=[_KITCHEN_LAMP_ID],
+        selected_device_ids=[_KITCHEN_LAMP_ID],
+    )
+    with contextlib.closing(sqlite3.connect(cache)) as conn:
+        conn.execute("UPDATE visitor_mode_state SET selected_device_ids_json = 'not json'")
+        conn.commit()
+    gate = load_visitor_mode_gate(cache, _roster)
+    assert gate is not None
+    assert gate.skips(_action(_COFFEE_PLUG_ID, RuleDeviceActionType.TURN_OFF))
     assert not gate.skips(_action(_KITCHEN_LAMP_ID, RuleDeviceActionType.TURN_ON))
 
 

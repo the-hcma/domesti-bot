@@ -187,13 +187,13 @@ def load_visitor_mode_gate(
     record = load_visitor_mode_state(cache_path)
     if not record.enabled:
         return None
+    if record.selection_unreadable:
+        return _protect_everything()
     try:
         roster = selectable_devices(devices_provider())
     except Exception:
         _LOGGER.exception("[visitor] could not read the device roster; protecting every off-direction action")
-        return VisitorModeGate(
-            protect_all=True, protected_families=frozenset(), roster_ids={}, selected_device_ids=frozenset()
-        )
+        return _protect_everything()
     return build_visitor_mode_gate(roster, effective_selection(record, roster))
 
 
@@ -263,6 +263,12 @@ def visitor_skip_status_detail(outcomes: Iterable[RuleDeviceActionOutcome]) -> s
 
 _LOGGER = logging.getLogger(__name__)
 _ROOM_ICON_PREFIX = "room_"
+
+
+def _protect_everything() -> VisitorModeGate:
+    return VisitorModeGate(
+        protect_all=True, protected_families=frozenset(), roster_ids={}, selected_device_ids=frozenset()
+    )
 
 
 def _protected_count(selection: frozenset[str], roster: Iterable[UIDeviceOut]) -> int:
