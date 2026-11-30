@@ -1390,6 +1390,7 @@ class RuleEvaluator:
                             device_state,
                             [entry.action],
                         )
+                        skip_detail = visitor_skip_status_detail(dispatch_result.action_outcomes)
                         if self._cache_path is not None and dispatch_result.action_outcomes:
                             try:
                                 append_pending_fire_notification_outcomes(
@@ -1415,6 +1416,21 @@ class RuleEvaluator:
                                 entry.action.device_id,
                                 entry.action.action.value,
                                 "; ".join(dispatch_result.errors),
+                            )
+                        elif skip_detail is not None:
+                            # Visitor mode is checked when the action comes due, not when the rule fired, so the
+                            # skip is recorded here: the rule status shows it beside the last fire.
+                            self._record_deferred_visitor_skip(entry.rule_id, skip_detail)
+                            _LOGGER.info(
+                                "[rules] delayed device action skipped rule_id=%s fire_at=%s "
+                                "delay_s=%s family_id=%s device_id=%s action=%s reason=%s",
+                                entry.rule_id,
+                                format_local_with_utc(entry.fire_at),
+                                delay_s,
+                                entry.action.family_id.value,
+                                entry.action.device_id,
+                                entry.action.action.value,
+                                RuleActionSkipReason.VISITOR_MODE,
                             )
                         else:
                             _LOGGER.info(
@@ -1883,6 +1899,13 @@ class RuleEvaluator:
             rule_id=rule_id,
             update_outcome_fields=True,
         )
+
+    def _record_deferred_visitor_skip(self, rule_id: str, detail: str) -> None:
+        """Show that visitor mode kept a delayed action from running, until the rule next fires."""
+        runtime = self._rule_state.setdefault(rule_id, _RuleRuntimeState())
+        runtime.last_skip_detail = detail[:_LAST_SKIP_DETAIL_MAX_CHARS]
+        runtime.last_skip_reason = RuleActionSkipReason.VISITOR_MODE.value
+        self._persist_rule_state(rule_id)
 
     def _record_rule_evaluation(
         self,

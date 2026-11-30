@@ -55,14 +55,7 @@ def load_visitor_mode_state(path: Path) -> VisitorModeStateRecord:
 
 def save_visitor_mode_enabled(path: Path, *, enabled: bool) -> None:
     """Upsert the switch and leave the saved selection untouched."""
-    now = time.time()
-
-    def _write(session: Session) -> None:
-        row = _get_or_create_row(session, now=now)
-        row.enabled = 1 if enabled else 0
-        row.updated_at = now
-
-    discovery_write(path, _write)
+    save_visitor_mode_update(path, enabled=enabled)
 
 
 def save_visitor_mode_selection(
@@ -72,15 +65,39 @@ def save_visitor_mode_selection(
     selected_device_ids: Iterable[str],
 ) -> None:
     """Upsert the operator's selection and the ids known now; the switch is left untouched."""
+    save_visitor_mode_update(
+        path,
+        known_device_ids=known_device_ids,
+        selected_device_ids=selected_device_ids,
+    )
+
+
+def save_visitor_mode_update(
+    path: Path,
+    *,
+    enabled: bool | None = None,
+    known_device_ids: Iterable[str] | None = None,
+    selected_device_ids: Iterable[str] | None = None,
+) -> None:
+    """Apply a switch and/or selection change in one transaction, so a failed write changes nothing.
+
+    ``None`` leaves that field as it is. A selection is saved with the ids known at that moment, and
+    ``known_device_ids`` is required with ``selected_device_ids`` for that reason.
+    """
+    if selected_device_ids is not None and known_device_ids is None:
+        raise ValueError("Expected known_device_ids with selected_device_ids, got selection only")
     now = time.time()
-    selected_json = _ids_to_json(selected_device_ids)
-    known_json = _ids_to_json(known_device_ids)
+    known_json = None if known_device_ids is None else _ids_to_json(known_device_ids)
+    selected_json = None if selected_device_ids is None else _ids_to_json(selected_device_ids)
 
     def _write(session: Session) -> None:
         row = _get_or_create_row(session, now=now)
-        row.known_device_ids_json = known_json
-        row.selected_device_ids_json = selected_json
-        row.selection_saved = 1
+        if enabled is not None:
+            row.enabled = 1 if enabled else 0
+        if known_json is not None and selected_json is not None:
+            row.known_device_ids_json = known_json
+            row.selected_device_ids_json = selected_json
+            row.selection_saved = 1
         row.updated_at = now
 
     discovery_write(path, _write)

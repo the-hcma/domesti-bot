@@ -33,9 +33,8 @@ from app.rule_device_action_outcome import RuleDeviceActionOutcome
 from app.visitor_mode_store import (
     VisitorModeStateRecord,
     load_visitor_mode_state,
-    save_visitor_mode_enabled,
-    save_visitor_mode_selection,
 )
+from app.visitor_mode_store import save_visitor_mode_update as store_save_update
 
 VISITOR_MODE_LIGHT_ICONS = frozenset({"bulb", "lamp", "lantern", "led", "light", "pendant", "strip"})
 VISITOR_MODE_SKIP_STATUS_TEMPLATE = "Visitor mode is on, so automations did not: {actions}."
@@ -44,22 +43,28 @@ VISITOR_MODE_SKIP_STATUS_VERB_TEMPLATE = "{verb} {device}"
 
 @dataclass(frozen=True)
 class VisitorModeGate:
-    """The devices automations must not turn off while visitor mode is on."""
+    """The devices automations must not turn off while visitor mode is on.
+
+    ``label_to_device_ids`` maps ``(family_id, normalized label)`` to every roster id with that label in that
+    family, because a rule may name a device by label and the dispatcher resolves labels within one family.
+    """
 
     selected_device_ids: frozenset[str]
-    label_to_device_id: Mapping[str, str] = field(default_factory=dict)
+    label_to_device_ids: Mapping[tuple[str, str], frozenset[str]] = field(default_factory=dict)
 
     def skips(self, action: RuleDeviceActionOut) -> bool:
         """Return whether ``action`` must not run: an *off*-direction action on a selected device.
 
-        A rule may name its device by label instead of MAC (validation warns, the dispatcher accepts it), so the
-        id is resolved through the live roster's labels first.
+        A rule may name its device by label instead of MAC (validation warns, the dispatcher accepts it). A label
+        shared by several devices in the family is ambiguous, so the action is skipped when any of them is selected:
+        a visitor's light is never turned off by a guess.
         """
         if action.action.direction() != RuleActionDirection.OFF:
             return False
         device_id = normalize_visitor_device_id(action.device_id)
-        device_id = self.label_to_device_id.get(device_id, device_id)
-        return device_id in self.selected_device_ids
+        candidates = {device_id}
+        candidates |= self.label_to_device_ids.get((action.family_id.value, device_id), frozenset())
+        return not candidates.isdisjoint(self.selected_device_ids)
 
 
 def build_ui_visitor_mode(record: VisitorModeStateRecord, devices: Iterable[UIDeviceOut]) -> UIVisitorModeOut:
@@ -142,10 +147,12 @@ def load_visitor_mode_gate(
     if not record.enabled:
         return None
     roster = selectable_devices(devices_provider())
+    labels: dict[tuple[str, str], set[str]] = {}
+    for device in roster:
+        key = (device.family_id, normalize_visitor_device_id(device.label))
+        labels.setdefault(key, set()).add(normalize_visitor_device_id(device.id))
     return VisitorModeGate(
-        label_to_device_id={
-            normalize_visitor_device_id(device.label): normalize_visitor_device_id(device.id) for device in roster
-        },
+        label_to_device_ids={key: frozenset(ids) for key, ids in labels.items()},
         selected_device_ids=effective_selection(record, roster),
     )
 
@@ -177,16 +184,21 @@ def save_visitor_mode_update(
     is told apart from one the operator left unchecked. Enabling with no saved selection stores nothing extra:
     the lights are pre-selected on read until the operator saves.
     """
+    known_device_ids: frozenset[str] | None = None
+    selected_device_ids: frozenset[str] | None = None
     if body.selected_device_ids is not None:
         previous = load_visitor_mode_state(cache_path)
         roster_ids = {normalize_visitor_device_id(device.id) for device in selectable_devices(devices)}
-        save_visitor_mode_selection(
-            cache_path,
-            known_device_ids=previous.known_device_ids | roster_ids,
-            selected_device_ids={normalize_visitor_device_id(raw) for raw in body.selected_device_ids if raw.strip()},
+        known_device_ids = previous.known_device_ids | roster_ids
+        selected_device_ids = frozenset(
+            normalize_visitor_device_id(raw) for raw in body.selected_device_ids if raw.strip()
         )
-    if body.enabled is not None:
-        save_visitor_mode_enabled(cache_path, enabled=body.enabled)
+    store_save_update(
+        cache_path,
+        enabled=body.enabled,
+        known_device_ids=known_device_ids,
+        selected_device_ids=selected_device_ids,
+    )
 
 
 def selectable_devices(devices: Iterable[UIDeviceOut]) -> list[UIDeviceOut]:

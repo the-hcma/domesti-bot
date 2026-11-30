@@ -940,13 +940,11 @@ class RulesDataSourceWithHttpSettings implements RulesDataSource {
     return api.sendSmtpTestEmail(input);
   }
 
-  async getVisitorModeSettings(): Promise<VisitorModeSettingsOut> {
+  getVisitorModeSettings(): Promise<VisitorModeSettingsOut> {
+    // No fixture fallback on a live failure: the panel would show sample devices and a save would
+    // write their ids. The error reaches the panel, which keeps Save disabled.
     if (this.rulesLive) {
-      try {
-        return await api.fetchVisitorModeSettings();
-      } catch (err) {
-        console.warn("Visitor mode settings fetch failed", err);
-      }
+      return api.fetchVisitorModeSettings();
     }
     return this.inner.getVisitorModeSettings();
   }

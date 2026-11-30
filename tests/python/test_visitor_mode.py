@@ -59,6 +59,7 @@ from app.visitor_mode_store import (
     save_visitor_mode_enabled,
     save_visitor_mode_selection,
 )
+from app.visitor_mode_store import save_visitor_mode_update as store_save_update
 
 _GARAGE_DOOR_ID = "aa:bb:cc:dd:ee:10"
 _KITCHEN_LAMP_ID = "aa:bb:cc:dd:ee:01"
@@ -348,11 +349,30 @@ def test_gate_skips_only_off_direction_actions_on_selected_devices() -> None:
 
 def test_gate_matches_ids_case_insensitively_and_resolves_labels() -> None:
     gate = VisitorModeGate(
-        label_to_device_id={"kitchen lamp": _KITCHEN_LAMP_ID},
+        label_to_device_ids={(DeviceFamilyId.KASA.value, "kitchen lamp"): frozenset({_KITCHEN_LAMP_ID})},
         selected_device_ids=frozenset({_KITCHEN_LAMP_ID}),
     )
     assert gate.skips(_action(_KITCHEN_LAMP_ID.upper(), RuleDeviceActionType.TURN_OFF))
     assert gate.skips(_action("Kitchen lamp", RuleDeviceActionType.TURN_OFF))
+
+
+def test_gate_resolves_labels_only_within_the_action_family() -> None:
+    gate = VisitorModeGate(
+        label_to_device_ids={(DeviceFamilyId.SONOS.value, "living room"): frozenset({_SPEAKER_ID})},
+        selected_device_ids=frozenset({_SPEAKER_ID}),
+    )
+    assert not gate.skips(_action("Living room", RuleDeviceActionType.TURN_OFF, family=DeviceFamilyId.KASA))
+    assert gate.skips(_action("Living room", RuleDeviceActionType.PAUSE, family=DeviceFamilyId.SONOS))
+
+
+def test_gate_skips_an_ambiguous_label_when_any_device_with_it_is_selected() -> None:
+    gate = VisitorModeGate(
+        label_to_device_ids={
+            (DeviceFamilyId.KASA.value, "porch"): frozenset({_PORCH_ID, _COFFEE_PLUG_ID}),
+        },
+        selected_device_ids=frozenset({_PORCH_ID}),
+    )
+    assert gate.skips(_action("Porch", RuleDeviceActionType.TURN_OFF))
 
 
 def test_load_gate_is_none_when_visitor_mode_is_off_and_reads_no_roster(tmp_path: Path) -> None:
@@ -398,6 +418,25 @@ def test_store_round_trips_selection_and_known_ids_across_connections(tmp_path: 
     assert record.known_device_ids == {_KITCHEN_LAMP_ID, _COFFEE_PLUG_ID}
     assert record.enabled is False
     assert record.updated_at is not None
+
+
+def test_store_applies_switch_and_selection_in_one_write(tmp_path: Path) -> None:
+    cache = tmp_path / "cache.sqlite"
+    store_save_update(
+        cache,
+        enabled=True,
+        known_device_ids=[_PORCH_ID],
+        selected_device_ids=[_PORCH_ID],
+    )
+    record = load_visitor_mode_state(cache)
+    assert record.enabled is True
+    assert record.selection_saved is True
+    assert record.selected_device_ids == {_PORCH_ID}
+
+
+def test_store_refuses_a_selection_without_the_known_ids(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="Expected known_device_ids"):
+        store_save_update(tmp_path / "cache.sqlite", selected_device_ids=[_PORCH_ID])
 
 
 def test_store_enabling_leaves_the_saved_selection_untouched(tmp_path: Path) -> None:

@@ -3,6 +3,7 @@
 import { HttpError } from "./api.js";
 import { ToastVariant } from "./closed-sets.js";
 import type { RulesDataSource } from "./rules-data-source.js";
+import { formatDeviceDisplay } from "./rule-summary.js";
 import { setSettingsDialogStatus } from "./settings-status.js";
 import type { VisitorModeDeviceOut, VisitorModeSettingsOut } from "./types.js";
 import { showSuccessToast } from "./ui-toast.js";
@@ -28,10 +29,11 @@ function formatError(err: unknown): string {
 }
 
 function rowText(device: VisitorModeDeviceOut): string {
+  const name = formatDeviceDisplay(device.id, device.label);
   if (!device.available) {
-    return `${device.label} (not currently on the network)`;
+    return `${name} (not currently on the network)`;
   }
-  return device.is_new ? `${device.label} (new)` : device.label;
+  return device.is_new ? `${name} (new)` : name;
 }
 
 export async function mountVisitorModeSettingsPanel(
