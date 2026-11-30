@@ -33,6 +33,8 @@ Pass the best available name into `format_device_display` as `display_name`:
 **Store, wire, and compare** as raw MAC `device_id` only. Do not put formatted
 `Name (mac)` strings into ids, keys, or equality checks.
 
+**Exception:** the visitor-mode selection is stored and sent as a family-qualified key `family:device_id` (`app/visitor_device_keys.py`), because a bare id is unique only within its family. Its checklist row still carries the raw MAC for display.
+
 **Structured log keys** like `device_id=aa:bb:…` may stay raw; the human
 `detail=` / message prose must use `format_device_display`.
 

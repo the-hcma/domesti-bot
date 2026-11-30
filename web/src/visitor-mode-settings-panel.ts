@@ -35,7 +35,7 @@ function formatError(err: unknown): string {
 }
 
 function rowText(device: VisitorModeDeviceOut): string {
-  const name = formatDeviceDisplay(device.id, device.label);
+  const name = formatDeviceDisplay(device.device_id, device.label);
   if (!device.available) {
     return `${name} (not currently on the network)`;
   }

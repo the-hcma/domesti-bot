@@ -924,7 +924,8 @@ export interface VacationModeTestEmailOut {
 export interface VisitorModeDeviceOut {
   available: boolean;
   compact_icon: string | null;
-  family_id: string | null;
+  device_id: string;
+  family_id: string;
   id: string;
   is_light: boolean;
   is_new: boolean;

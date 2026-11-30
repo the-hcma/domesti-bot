@@ -35,6 +35,7 @@ from app.device_enums import (
 from app.presence_connection_type import normalize_presence_connection_type
 from app.presence_wifi import normalize_wifi_bssid
 from app.temperature_units import celsius_to_fahrenheit, fahrenheit_to_celsius
+from app.visitor_device_keys import is_visitor_device_key
 
 Ep1NoisePreSharedKeySourceOut = Literal["cli", "env", "database", "none"]
 KasaCredentialsSourceOut = Literal["env", "database", "none"]
@@ -2912,12 +2913,17 @@ class VisitorModeDeviceOut(BaseModel):
 
     available: bool = Field(
         default=True,
-        description="False for a saved device id that is not in the live roster.",
+        description="False for a saved device that is not in the live roster.",
     )
     compact_icon: str | None = Field(default=None, description="Compact tile icon key, when the device is live.")
-    family_id: str | None = Field(default=None, description="Device family, or null for an unavailable id.")
+    device_id: str = Field(
+        ...,
+        description="Normalized device id: the MAC address (a Tailwind door is its hub MAC and door id).",
+    )
+    family_id: str = Field(..., description="Device family the device belongs to.")
     id: str = Field(
-        ..., description="Normalized device id: the MAC address (a Tailwind door is its hub MAC and door id)."
+        ...,
+        description="Family-qualified key ``family:device_id`` that the selection is saved and sent back as.",
     )
     is_light: bool = Field(
         default=False,
@@ -2941,8 +2947,18 @@ class VisitorModeSettingsIn(BaseModel):
     enabled: bool | None = Field(default=None, description="Turn visitor mode on or off; omit to leave it unchanged.")
     selected_device_ids: list[str] | None = Field(
         default=None,
-        description="Device ids automations must not turn off; omit to keep the saved selection.",
+        description=(
+            "Family-qualified device keys (``family:device_id``) automations must not turn off; omit to keep the "
+            "saved selection."
+        ),
     )
+
+    @field_validator("selected_device_ids", mode="after")
+    @classmethod
+    def _require_family_qualified_keys(cls, value: list[str] | None) -> list[str] | None:
+        if value is not None and not all(is_visitor_device_key(raw) for raw in value):
+            raise ValueError("Expected each device as family:device_id with a known family, got an unknown entry")
+        return value
 
     @model_validator(mode="after")
     def _require_one_field(self) -> Self:

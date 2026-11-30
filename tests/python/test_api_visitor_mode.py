@@ -16,12 +16,16 @@ from app.device_enums import DeviceFamilyId, UiDeviceKind
 from app.domesti_bot_cli import DeviceManagersState
 from app.kasa_device_manager import KasaDeviceManager
 from app.server_runtime import runtime
+from app.visitor_device_keys import visitor_device_key
 from app.visitor_mode_store import load_visitor_mode_state, save_visitor_mode_enabled
 
 _COFFEE_PLUG_ID = "aa:bb:cc:dd:ee:03"
 _KITCHEN_LAMP_ID = "aa:bb:cc:dd:ee:01"
 _PORCH_ID = "aa:bb:cc:dd:ee:02"
 _ROUTE = "/v1/rules/settings/visitor-mode"
+_COFFEE_PLUG_KEY = visitor_device_key(DeviceFamilyId.KASA, _COFFEE_PLUG_ID)
+_KITCHEN_LAMP_KEY = visitor_device_key(DeviceFamilyId.KASA, _KITCHEN_LAMP_ID)
+_PORCH_KEY = visitor_device_key(DeviceFamilyId.KASA, _PORCH_ID)
 
 
 def _client(cache_path: Path) -> TestClient:
@@ -59,7 +63,7 @@ def test_get_visitor_mode_pre_checks_the_lights_before_anything_is_saved(tmp_pat
     assert body["selection_saved"] is False
     assert body["protected_device_count"] == 2
     checked = {row["id"] for row in body["devices"] if row["selected"]}
-    assert checked == {_KITCHEN_LAMP_ID, _PORCH_ID}
+    assert checked == {_KITCHEN_LAMP_KEY, _PORCH_KEY}
 
 
 def test_put_visitor_mode_switch_persists_and_keeps_the_selection_unsaved(tmp_path: Path) -> None:
@@ -100,14 +104,14 @@ def test_put_visitor_mode_selection_is_saved_and_returned(tmp_path: Path) -> Non
         patch("app.api.rules_routes._visitor_mode_roster", return_value=_roster()),
         patch.object(runtime, "device_state", MagicMock()),
     ):
-        saved = client.put(_ROUTE, json={"selected_device_ids": [_COFFEE_PLUG_ID]})
+        saved = client.put(_ROUTE, json={"selected_device_ids": [_COFFEE_PLUG_KEY]})
         again = client.get(_ROUTE)
     assert saved.status_code == HTTPStatus.OK
     for body in (saved.json(), again.json()):
         assert body["selection_saved"] is True
-        assert {row["id"] for row in body["devices"] if row["selected"]} == {_COFFEE_PLUG_ID}
+        assert {row["id"] for row in body["devices"] if row["selected"]} == {_COFFEE_PLUG_KEY}
         assert body["enabled"] is False
-    assert load_visitor_mode_state(cache).known_device_ids == {_KITCHEN_LAMP_ID, _PORCH_ID, _COFFEE_PLUG_ID}
+    assert load_visitor_mode_state(cache).known_device_ids == {_KITCHEN_LAMP_KEY, _PORCH_KEY, _COFFEE_PLUG_KEY}
 
 
 def test_put_visitor_mode_switch_leaves_a_saved_selection_alone(tmp_path: Path) -> None:
@@ -117,11 +121,22 @@ def test_put_visitor_mode_switch_leaves_a_saved_selection_alone(tmp_path: Path) 
         patch("app.api.rules_routes._visitor_mode_roster", return_value=_roster()),
         patch.object(runtime, "device_state", MagicMock()),
     ):
-        client.put(_ROUTE, json={"selected_device_ids": [_PORCH_ID]})
+        client.put(_ROUTE, json={"selected_device_ids": [_PORCH_KEY]})
         response = client.put(_ROUTE, json={"enabled": True})
     body = response.json()
     assert body["enabled"] is True
-    assert {row["id"] for row in body["devices"] if row["selected"]} == {_PORCH_ID}
+    assert {row["id"] for row in body["devices"] if row["selected"]} == {_PORCH_KEY}
+
+
+def test_put_visitor_mode_rejects_a_bare_mac_selection(tmp_path: Path) -> None:
+    client = _client(tmp_path / "ui.sqlite")
+    with (
+        patch("app.api.rules_routes._visitor_mode_roster", return_value=_roster()),
+        patch.object(runtime, "device_state", MagicMock()),
+    ):
+        response = client.put(_ROUTE, json={"selected_device_ids": [_PORCH_ID]})
+    assert response.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert _PORCH_ID not in response.text
 
 
 def test_put_visitor_mode_rejects_an_empty_body_without_echoing_input(tmp_path: Path) -> None:

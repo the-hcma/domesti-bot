@@ -1,8 +1,9 @@
 """Persist visitor mode in SQLite: the switch, the saved selection and the ids known when it was saved.
 
 Restart policy: the ``enabled`` flag and the selection survive a process restart. ``known_device_ids``
-holds every device id that existed when the selection was last saved, so a device discovered later
-(not in that set) can be told apart from one the operator deliberately left unchecked.
+holds every device key (``family:mac``, see :mod:`app.visitor_device_keys`) that existed when the selection was
+last saved, so a device discovered later (not in that set) can be told apart from one the operator deliberately
+left unchecked.
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ from sqlalchemy.orm import Session
 
 from app.db.models import VisitorModeState
 from app.db.session import discovery_session, discovery_write
+from app.visitor_device_keys import is_visitor_device_key
 
 _LOGGER = logging.getLogger(__name__)
 _VISITOR_MODE_STATE_ID = 1
@@ -133,7 +135,11 @@ def _ids_from_json(raw: str, *, column: str) -> frozenset[str] | None:
         payload = json.loads(raw)
     except ValueError:
         payload = None
-    if not isinstance(payload, list) or not all(isinstance(item, str) for item in payload):
+    # A bare MAC stored before devices were family-qualified is not a key: reading it as a selection would
+    # protect nothing silently, so it is treated as unreadable and the mode fails closed until the list is saved.
+    if not isinstance(payload, list) or not all(
+        isinstance(item, str) and is_visitor_device_key(item) for item in payload
+    ):
         _LOGGER.error("[visitor-mode] stored %s could not be read; save the device checklist again", column)
         return None
     return frozenset(payload)

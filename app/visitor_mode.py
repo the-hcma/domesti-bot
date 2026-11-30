@@ -7,9 +7,9 @@ gate (:func:`app.rule_actions.dispatch_rule_device_actions`).
 
 The selection is the operator's saved choice plus any light-like device discovered after that choice was
 saved (not in ``known_device_ids``), computed on read so nothing is rewritten behind the operator's back.
-Until a selection is saved the lights are pre-selected. Device ids are stored and compared as raw
-normalized MAC ids; labels are formatted with :func:`app.device_display.format_device_display` only where a
-person reads them.
+Until a selection is saved the lights are pre-selected. A device is stored and compared as a family-qualified
+key, ``family:mac`` (see :mod:`app.visitor_device_keys`), because a bare id is unique only within its family;
+labels are formatted with :func:`app.device_display.format_device_display` only where a person reads them.
 """
 
 from __future__ import annotations
@@ -31,6 +31,11 @@ from app.device_display import format_device_display
 from app.device_enums import DeviceFamilyId, RuleActionDirection, RuleActionSkipReason, UiDeviceKind
 from app.location_report import location_epoch_to_iso_z
 from app.rule_device_action_outcome import RuleDeviceActionOutcome
+from app.visitor_device_keys import (
+    normalize_visitor_device_id,
+    split_visitor_device_key,
+    visitor_device_key,
+)
 from app.visitor_mode_store import (
     VisitorModeStateRecord,
     load_visitor_mode_state,
@@ -47,8 +52,9 @@ class VisitorModeGate:
     """The devices automations must not turn off while visitor mode is on.
 
     ``protect_all`` (set when the roster cannot be read) skips every off-direction action. ``roster_ids`` maps
-    ``(family_id, key)`` to the roster ids that key names, where a key is a device's own id or its label, both
-    normalized. ``protected_families`` are the families holding at least one selected device.
+    ``(family_id, name)`` to the normalized device ids that name resolves to, where a name is a device's own id,
+    its label or its host. ``selected_device_ids`` holds family-qualified keys (:func:`visitor_device_key`);
+    ``protected_families`` are the families holding at least one selected device.
     """
 
     protected_families: frozenset[str]
@@ -63,6 +69,7 @@ class VisitorModeGate:
         Tailwind hub MAC). Only a name that resolves to roster devices *all unselected* lets the action run. A
         name that matches nothing in the roster might be an alias for a protected device, so it is skipped while
         its family holds one (fail closed); a label shared by several devices is skipped if any of them is selected.
+        Matching is within the action's family, so a same-named device in another family is never protected by it.
         The recorded id is the roster's MAC when the name resolves to a selected device, else the name as given.
         """
         if action.action.direction() != RuleActionDirection.OFF:
@@ -75,7 +82,9 @@ class VisitorModeGate:
         candidates = self.roster_ids.get((family, normalize_visitor_device_id(action.device_id)))
         if candidates is None:
             return action.device_id
-        protected = candidates & self.selected_device_ids
+        protected = {
+            device_id for device_id in candidates if visitor_device_key(family, device_id) in self.selected_device_ids
+        }
         if not protected:
             return None
         return min(protected)
@@ -96,9 +105,9 @@ def build_ui_visitor_mode(record: VisitorModeStateRecord, devices: Iterable[UIDe
 
 def build_visitor_mode_gate(
     devices: Iterable[UIDeviceOut],
-    selected_device_ids: frozenset[str],
+    selected_device_keys: frozenset[str],
 ) -> VisitorModeGate:
-    """Return the gate for a live roster and the ids visitor mode protects."""
+    """Return the gate for a live roster and the family-qualified keys visitor mode protects."""
     roster = selectable_devices(devices)
     keyed: dict[tuple[str, str], set[str]] = {}
     for device in roster:
@@ -106,14 +115,16 @@ def build_visitor_mode_gate(
         names = {device_id, normalize_visitor_device_id(device.label)}
         if device.host:
             names.add(normalize_visitor_device_id(device.host))
-        for key in names:
-            keyed.setdefault((device.family_id, key), set()).add(device_id)
+        for name in names:
+            keyed.setdefault((device.family_id, name), set()).add(device_id)
     return VisitorModeGate(
         protected_families=frozenset(
-            device.family_id for device in roster if normalize_visitor_device_id(device.id) in selected_device_ids
+            device.family_id
+            for device in roster
+            if visitor_device_key(device.family_id, device.id) in selected_device_keys
         ),
-        roster_ids={key: frozenset(ids) for key, ids in keyed.items()},
-        selected_device_ids=selected_device_ids,
+        roster_ids={name_key: frozenset(ids) for name_key, ids in keyed.items()},
+        selected_device_ids=selected_device_keys,
     )
 
 
@@ -125,25 +136,37 @@ def build_visitor_mode_settings(
     selection = effective_selection(record, roster)
     new_ids = new_light_device_ids(record, roster)
     rows: list[VisitorModeDeviceOut] = []
-    live_ids: set[str] = set()
+    live_keys: set[str] = set()
     for device in roster:
         device_id = normalize_visitor_device_id(device.id)
-        live_ids.add(device_id)
+        key = visitor_device_key(device.family_id, device_id)
+        live_keys.add(key)
         rows.append(
             VisitorModeDeviceOut(
                 available=True,
                 compact_icon=device.compact_icon,
+                device_id=device_id,
                 family_id=device.family_id,
-                id=device_id,
+                id=key,
                 is_light=is_light_like_device(device),
-                is_new=device_id in new_ids,
+                is_new=key in new_ids,
                 kind=device.kind,
                 label=device.label,
-                selected=device_id in selection,
+                selected=key in selection,
             )
         )
-    for device_id in sorted(selection - live_ids):
-        rows.append(VisitorModeDeviceOut(available=False, id=device_id, label=device_id, selected=True))
+    for key in sorted(selection - live_keys):
+        family_id, device_id = split_visitor_device_key(key)
+        rows.append(
+            VisitorModeDeviceOut(
+                available=False,
+                device_id=device_id,
+                family_id=family_id,
+                id=key,
+                label=device_id,
+                selected=True,
+            )
+        )
     return VisitorModeSettingsOut(
         devices=rows,
         enabled=record.enabled,
@@ -154,19 +177,21 @@ def build_visitor_mode_settings(
 
 
 def default_light_device_ids(devices: Iterable[UIDeviceOut]) -> frozenset[str]:
-    """Return the ids of every device that looks like a light (the first-use selection)."""
-    return frozenset(normalize_visitor_device_id(device.id) for device in devices if is_light_like_device(device))
+    """Return the keys of every device that looks like a light (the first-use selection)."""
+    return frozenset(
+        visitor_device_key(device.family_id, device.id) for device in devices if is_light_like_device(device)
+    )
 
 
 def effective_selection(record: VisitorModeStateRecord, devices: Iterable[UIDeviceOut]) -> frozenset[str]:
-    """Return the ids visitor mode protects: the saved choice plus new lights, or the lights before any save.
+    """Return the keys visitor mode protects: the saved choice plus new lights, or the lights before any save.
 
     An unreadable stored selection protects the whole roster (see :func:`load_visitor_mode_gate`), so the checklist
     and the counts show every live device as protected.
     """
     roster = list(devices)
     if record.selection_unreadable:
-        return frozenset(normalize_visitor_device_id(device.id) for device in roster)
+        return frozenset(visitor_device_key(device.family_id, device.id) for device in roster)
     if not record.selection_saved:
         return default_light_device_ids(roster)
     return record.selected_device_ids | new_light_device_ids(record, roster)
@@ -208,15 +233,10 @@ def new_light_device_ids(record: VisitorModeStateRecord, devices: Iterable[UIDev
     if not record.selection_saved:
         return frozenset()
     return frozenset(
-        device_id
-        for device_id in default_light_device_ids(devices)
-        if device_id not in record.known_device_ids and device_id not in record.selected_device_ids
+        key
+        for key in default_light_device_ids(devices)
+        if key not in record.known_device_ids and key not in record.selected_device_ids
     )
-
-
-def normalize_visitor_device_id(raw: str) -> str:
-    """Return the stored and compared form of a device id (trimmed, lower case)."""
-    return raw.strip().lower()
 
 
 def save_visitor_mode_update(
@@ -226,19 +246,17 @@ def save_visitor_mode_update(
 ) -> None:
     """Apply a ``PUT`` body: the switch and/or the operator's selection.
 
-    A selection write records every device id in the live roster as known, so a light discovered afterwards
-    is told apart from one the operator left unchecked. Enabling with no saved selection stores nothing extra:
-    the lights are pre-selected on read until the operator saves.
+    A selection write records every device in the live roster as known (by family-qualified key), so a light
+    discovered afterwards is told apart from one the operator left unchecked. Enabling with no saved selection
+    stores nothing extra: the lights are pre-selected on read until the operator saves.
     """
     known_device_ids: frozenset[str] | None = None
     selected_device_ids: frozenset[str] | None = None
     if body.selected_device_ids is not None:
         previous = load_visitor_mode_state(cache_path)
-        roster_ids = {normalize_visitor_device_id(device.id) for device in selectable_devices(devices)}
-        known_device_ids = previous.known_device_ids | roster_ids
-        selected_device_ids = frozenset(
-            normalize_visitor_device_id(raw) for raw in body.selected_device_ids if raw.strip()
-        )
+        roster_keys = {visitor_device_key(device.family_id, device.id) for device in selectable_devices(devices)}
+        known_device_ids = previous.known_device_ids | roster_keys
+        selected_device_ids = frozenset(_normalized_key(raw) for raw in body.selected_device_ids)
     store_save_update(
         cache_path,
         enabled=body.enabled,
@@ -277,6 +295,11 @@ def _protect_everything() -> VisitorModeGate:
     )
 
 
+def _normalized_key(raw: str) -> str:
+    """Return the stored form of a family-qualified key sent by the operator (the schema has checked its shape)."""
+    return visitor_device_key(*split_visitor_device_key(raw.strip()))
+
+
 def _protected_count(selection: frozenset[str], roster: Iterable[UIDeviceOut]) -> int:
-    live_ids = {normalize_visitor_device_id(device.id) for device in roster}
-    return len(selection & live_ids)
+    live_keys = {visitor_device_key(device.family_id, device.id) for device in roster}
+    return len(selection & live_keys)
