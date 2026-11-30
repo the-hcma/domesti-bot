@@ -65,7 +65,8 @@ from app.visitor_mode_store import (
 )
 from app.visitor_mode_store import save_visitor_mode_update as store_save_update
 
-_GARAGE_DOOR_ID = "aa:bb:cc:dd:ee:10"
+# A Tailwind door id is its hub MAC and door id, as the live roster reports it.
+_GARAGE_DOOR_ID = "aa:bb:cc:dd:ee:10:1"
 _KITCHEN_LAMP_ID = "aa:bb:cc:dd:ee:01"
 _PORCH_ID = "aa:bb:cc:dd:ee:02"
 _COFFEE_PLUG_ID = "aa:bb:cc:dd:ee:03"
@@ -768,6 +769,7 @@ def test_settings_rows_carry_family_qualified_keys_and_the_raw_mac() -> None:
     garage = rows[_GARAGE_DOOR_KEY]
     assert garage.device_id == _GARAGE_DOOR_ID
     assert garage.family_id == DeviceFamilyId.TAILWIND.value
+    assert garage.id == visitor_device_key(DeviceFamilyId.TAILWIND, _GARAGE_DOOR_ID)
 
 
 def test_store_treats_a_bare_mac_selection_as_unreadable(tmp_path: Path) -> None:
