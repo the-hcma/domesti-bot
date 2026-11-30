@@ -95,7 +95,10 @@ def build_visitor_mode_gate(
     keyed: dict[tuple[str, str], set[str]] = {}
     for device in roster:
         device_id = normalize_visitor_device_id(device.id)
-        for key in (device_id, normalize_visitor_device_id(device.label)):
+        names = {device_id, normalize_visitor_device_id(device.label)}
+        if device.host:
+            names.add(normalize_visitor_device_id(device.host))
+        for key in names:
             keyed.setdefault((device.family_id, key), set()).add(device_id)
     return VisitorModeGate(
         protected_families=frozenset(

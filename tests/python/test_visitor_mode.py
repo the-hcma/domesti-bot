@@ -368,6 +368,16 @@ def test_gate_skips_an_ambiguous_label_when_any_device_with_it_is_selected() -> 
     assert gate.skips(_action("Porch", RuleDeviceActionType.TURN_OFF))
 
 
+def test_gate_resolves_a_roster_host_to_its_device_so_an_unselected_plug_still_runs() -> None:
+    roster = [
+        _device(_KITCHEN_LAMP_ID, "Kitchen lamp"),
+        _device(_COFFEE_PLUG_ID, "Coffee maker").model_copy(update={"host": "192.168.1.50"}),
+    ]
+    gate = build_visitor_mode_gate(roster, frozenset({_KITCHEN_LAMP_ID}))
+    assert not gate.skips(_action("192.168.1.50", RuleDeviceActionType.TURN_OFF))
+    assert not gate.skips(_action("Coffee maker", RuleDeviceActionType.TURN_OFF))
+
+
 def test_gate_fails_closed_on_an_unknown_name_in_a_protected_family() -> None:
     # A Kasa host or other backend alias that the roster does not list might be a protected plug.
     gate = build_visitor_mode_gate(_roster(), frozenset({_KITCHEN_LAMP_ID}))
@@ -594,6 +604,29 @@ async def test_dispatch_runs_turn_off_when_there_is_no_discovery_cache() -> None
 
 
 @pytest.mark.asyncio
+async def test_visitor_mode_switched_on_during_a_batch_protects_the_rest_of_it(tmp_path: Path) -> None:
+    cache = tmp_path / "cache.sqlite"
+    save_visitor_mode_enabled(cache, enabled=False)
+    porch = _FakeKasa("192.168.1.11", _PORCH_ID, "Porch", is_on=True)
+    lamp = _FakeKasa("192.168.1.10", _KITCHEN_LAMP_ID, "Kitchen lamp", is_on=True)
+    state = _device_state([porch, lamp], cache_path=cache)
+
+    async def dispatch(_state: DeviceManagersState, action: RuleDeviceActionOut) -> None:
+        if action.device_id == _PORCH_ID:
+            save_visitor_mode_enabled(cache, enabled=True)
+
+    with patch("app.rule_actions.dispatch_device_action", side_effect=dispatch):
+        result = await dispatch_rule_device_actions(
+            state,
+            [
+                _action(_PORCH_ID, RuleDeviceActionType.TURN_OFF),
+                _action(_KITCHEN_LAMP_ID, RuleDeviceActionType.TURN_OFF),
+            ],
+        )
+    assert result.action_outcomes[0].skipped_reason is None
+    assert result.action_outcomes[1].skipped_reason == RuleActionSkipReason.VISITOR_MODE
+
+
 async def test_dispatch_fails_closed_when_the_roster_cannot_be_read(tmp_path: Path) -> None:
     cache = tmp_path / "cache.sqlite"
     save_visitor_mode_enabled(cache, enabled=True)
