@@ -185,6 +185,8 @@ async function mountEditable(
       .putVisitorModeSettings({
         enabled: enabledCb.checked,
         selected_device_ids: selectedIds,
+        // The rows on screen, so a device that appeared while the checklist was open is not taken as unchecked.
+        shown_device_ids: [...deviceChecks.keys()],
       })
       .then((saved) => {
         render(saved);

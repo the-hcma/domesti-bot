@@ -140,6 +140,11 @@ def _roster() -> list[UIDeviceOut]:
     ]
 
 
+def _shown_keys() -> list[str]:
+    """The checklist rows: every roster device except the sensor, which the checklist never lists."""
+    return [key for key in (visitor_device_key(d.family_id, d.id) for d in _roster()) if key != _SENSOR_KEY]
+
+
 def _record(
     *,
     enabled: bool = True,
@@ -531,12 +536,11 @@ def test_store_enabling_leaves_the_saved_selection_untouched(tmp_path: Path) -> 
     assert load_visitor_mode_state(cache).selected_device_ids == {_PORCH_KEY}
 
 
-def test_save_update_records_every_roster_id_as_known(tmp_path: Path) -> None:
+def test_save_update_records_every_shown_row_as_known(tmp_path: Path) -> None:
     cache = tmp_path / "cache.sqlite"
     save_visitor_mode_update(
         cache,
-        VisitorModeSettingsIn(selected_device_ids=[_KITCHEN_LAMP_KEY.upper()]),
-        _roster(),
+        VisitorModeSettingsIn(selected_device_ids=[_KITCHEN_LAMP_KEY.upper()], shown_device_ids=_shown_keys()),
     )
     record = load_visitor_mode_state(cache)
     assert record.selected_device_ids == {_KITCHEN_LAMP_KEY}
@@ -547,7 +551,7 @@ def test_save_update_records_every_roster_id_as_known(tmp_path: Path) -> None:
 
 def test_save_update_with_only_the_switch_does_not_save_a_selection(tmp_path: Path) -> None:
     cache = tmp_path / "cache.sqlite"
-    save_visitor_mode_update(cache, VisitorModeSettingsIn(enabled=True), _roster())
+    save_visitor_mode_update(cache, VisitorModeSettingsIn(enabled=True))
     record = load_visitor_mode_state(cache)
     assert record.enabled is True
     assert record.selection_saved is False
@@ -791,9 +795,11 @@ def test_settings_input_rejects_bare_mac_and_unknown_family_entries() -> None:
         VisitorModeSettingsIn(selected_device_ids=[_KITCHEN_LAMP_ID])
     with pytest.raises(ValidationError, match="family:device_id"):
         VisitorModeSettingsIn(selected_device_ids=[f"nope:{_KITCHEN_LAMP_ID}"])
-    assert VisitorModeSettingsIn(selected_device_ids=[_KITCHEN_LAMP_KEY.upper()]).selected_device_ids == [
-        _KITCHEN_LAMP_KEY.upper()
-    ]
+    assert VisitorModeSettingsIn(
+        selected_device_ids=[_KITCHEN_LAMP_KEY.upper()], shown_device_ids=[_KITCHEN_LAMP_KEY]
+    ).selected_device_ids == [_KITCHEN_LAMP_KEY.upper()]
+    with pytest.raises(ValidationError, match="together"):
+        VisitorModeSettingsIn(selected_device_ids=[_KITCHEN_LAMP_KEY])
 
 
 def test_gate_prefers_an_exact_device_id_over_a_label_that_names_another_device() -> None:
@@ -839,17 +845,31 @@ def test_unchecking_an_absent_device_keeps_it_unchecked_when_it_returns(tmp_path
     gone_id = "aa:bb:cc:dd:ee:99"
     gone_key = visitor_device_key(DeviceFamilyId.KASA, gone_id)
     returned = [*_roster(), _device(gone_id, "Hall lamp", compact_icon="lamp")]
-    # The operator had the absent lamp checked, then unchecked it while it was away.
+    # The operator had the absent lamp checked (its row shows as unavailable), then unchecked it while it was away.
+    shown = [*_shown_keys(), gone_key]
     save_visitor_mode_update(
         cache,
-        VisitorModeSettingsIn(selected_device_ids=[_KITCHEN_LAMP_KEY, gone_key]),
-        _roster(),
+        VisitorModeSettingsIn(selected_device_ids=[_KITCHEN_LAMP_KEY, gone_key], shown_device_ids=shown),
     )
     save_visitor_mode_update(
         cache,
-        VisitorModeSettingsIn(selected_device_ids=[_KITCHEN_LAMP_KEY]),
-        _roster(),
+        VisitorModeSettingsIn(selected_device_ids=[_KITCHEN_LAMP_KEY], shown_device_ids=shown),
     )
     record = load_visitor_mode_state(cache)
     assert gone_key not in effective_selection(record, returned)
     assert new_light_device_ids(record, returned) == frozenset()
+
+
+def test_a_light_discovered_while_the_checklist_was_open_is_new_after_saving_it(tmp_path: Path) -> None:
+    cache = tmp_path / "cache.sqlite"
+    new_id = "aa:bb:cc:dd:ee:55"
+    new_key = visitor_device_key(DeviceFamilyId.KASA, new_id)
+    # The checklist was on screen before the light was discovered; the operator saves it unchanged.
+    save_visitor_mode_update(
+        cache,
+        VisitorModeSettingsIn(selected_device_ids=[_KITCHEN_LAMP_KEY, _PORCH_KEY], shown_device_ids=_shown_keys()),
+    )
+    record = load_visitor_mode_state(cache)
+    later = [*_roster(), _device(new_id, "Hall lamp", compact_icon="lamp")]
+    assert new_key in effective_selection(record, later)
+    assert new_light_device_ids(record, later) == frozenset({new_key})

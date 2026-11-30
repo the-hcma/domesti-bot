@@ -297,7 +297,7 @@ async def post_rules_settings_vacation_mode_test(
     "/settings/visitor-mode",
     response_model=VisitorModeSettingsOut,
 )
-async def get_rules_settings_visitor_mode(request: Request) -> VisitorModeSettingsOut:
+def get_rules_settings_visitor_mode(request: Request) -> VisitorModeSettingsOut:
     """Return the visitor mode switch, the effective selection and the device checklist."""
     return _visitor_mode_settings(request)
 
@@ -306,7 +306,7 @@ async def get_rules_settings_visitor_mode(request: Request) -> VisitorModeSettin
     "/settings/visitor-mode",
     response_model=VisitorModeSettingsOut,
 )
-async def put_rules_settings_visitor_mode(
+def put_rules_settings_visitor_mode(
     body: VisitorModeSettingsIn,
     request: Request,
 ) -> VisitorModeSettingsOut:
@@ -319,7 +319,7 @@ async def put_rules_settings_visitor_mode(
             status_code=HTTPStatus.CONFLICT,
             detail="Device discovery still in progress; save the device checklist once the devices are listed",
         )
-    save_visitor_mode_update(cache_path, body, _visitor_mode_roster())
+    save_visitor_mode_update(cache_path, body)
     _LOGGER.info(
         "[visitor-mode] updated enabled=%s selected_device_count=%s",
         "unchanged" if body.enabled is None else body.enabled,

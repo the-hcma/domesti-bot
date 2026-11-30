@@ -2949,11 +2949,18 @@ class VisitorModeSettingsIn(BaseModel):
         default=None,
         description=(
             "Family-qualified device keys (``family:device_id``) automations must not turn off; omit to keep the "
-            "saved selection."
+            "saved selection. Send with shown_device_ids."
+        ),
+    )
+    shown_device_ids: list[str] | None = Field(
+        default=None,
+        description=(
+            "Family-qualified keys of the checklist rows that were on screen when the selection was made. A device "
+            "not listed here is new, not unchecked, when it is next seen. Required with selected_device_ids."
         ),
     )
 
-    @field_validator("selected_device_ids", mode="after")
+    @field_validator("selected_device_ids", "shown_device_ids", mode="after")
     @classmethod
     def _require_family_qualified_keys(cls, value: list[str] | None) -> list[str] | None:
         if value is not None and not all(is_visitor_device_key(raw) for raw in value):
@@ -2964,6 +2971,8 @@ class VisitorModeSettingsIn(BaseModel):
     def _require_one_field(self) -> Self:
         if self.enabled is None and self.selected_device_ids is None:
             raise ValueError("Expected enabled or selected_device_ids, got neither")
+        if (self.selected_device_ids is None) != (self.shown_device_ids is None):
+            raise ValueError("Expected selected_device_ids and shown_device_ids together, got one of them")
         return self
 
 

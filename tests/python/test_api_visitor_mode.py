@@ -28,6 +28,7 @@ _ROUTE = "/v1/rules/settings/visitor-mode"
 _COFFEE_PLUG_KEY = visitor_device_key(DeviceFamilyId.KASA, _COFFEE_PLUG_ID)
 _KITCHEN_LAMP_KEY = visitor_device_key(DeviceFamilyId.KASA, _KITCHEN_LAMP_ID)
 _PORCH_KEY = visitor_device_key(DeviceFamilyId.KASA, _PORCH_ID)
+_SHOWN = [_KITCHEN_LAMP_KEY, _PORCH_KEY, _COFFEE_PLUG_KEY]
 
 
 def _client(cache_path: Path) -> TestClient:
@@ -85,7 +86,7 @@ def test_put_visitor_mode_selection_before_discovery_is_a_conflict(tmp_path: Pat
     cache = tmp_path / "ui.sqlite"
     client = _client(cache)
     with patch.object(runtime, "device_state", None):
-        response = client.put(_ROUTE, json={"selected_device_ids": []})
+        response = client.put(_ROUTE, json={"selected_device_ids": [], "shown_device_ids": _SHOWN})
     assert response.status_code == HTTPStatus.CONFLICT
     assert load_visitor_mode_state(cache).selection_saved is False
 
@@ -106,7 +107,7 @@ def test_put_visitor_mode_selection_is_saved_and_returned(tmp_path: Path) -> Non
         patch("app.api.rules_routes._visitor_mode_roster", return_value=_roster()),
         patch.object(runtime, "device_state", MagicMock()),
     ):
-        saved = client.put(_ROUTE, json={"selected_device_ids": [_COFFEE_PLUG_KEY]})
+        saved = client.put(_ROUTE, json={"selected_device_ids": [_COFFEE_PLUG_KEY], "shown_device_ids": _SHOWN})
         again = client.get(_ROUTE)
     assert saved.status_code == HTTPStatus.OK
     for body in (saved.json(), again.json()):
@@ -123,7 +124,7 @@ def test_put_visitor_mode_switch_leaves_a_saved_selection_alone(tmp_path: Path) 
         patch("app.api.rules_routes._visitor_mode_roster", return_value=_roster()),
         patch.object(runtime, "device_state", MagicMock()),
     ):
-        client.put(_ROUTE, json={"selected_device_ids": [_PORCH_KEY]})
+        client.put(_ROUTE, json={"selected_device_ids": [_PORCH_KEY], "shown_device_ids": _SHOWN})
         response = client.put(_ROUTE, json={"enabled": True})
     body = response.json()
     assert body["enabled"] is True
@@ -136,7 +137,7 @@ def test_put_visitor_mode_rejects_a_bare_mac_selection(tmp_path: Path) -> None:
         patch("app.api.rules_routes._visitor_mode_roster", return_value=_roster()),
         patch.object(runtime, "device_state", MagicMock()),
     ):
-        response = client.put(_ROUTE, json={"selected_device_ids": [_PORCH_ID]})
+        response = client.put(_ROUTE, json={"selected_device_ids": [_PORCH_ID], "shown_device_ids": _SHOWN})
     assert response.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
     assert _PORCH_ID not in response.text
 
@@ -222,7 +223,7 @@ async def test_visitor_mode_route_is_served_through_the_asgi_app_with_httpx_asyn
         patch.object(runtime, "device_state", MagicMock()),
     ):
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
-            saved = await client.put(_ROUTE, json={"selected_device_ids": [_PORCH_KEY]})
+            saved = await client.put(_ROUTE, json={"selected_device_ids": [_PORCH_KEY], "shown_device_ids": _SHOWN})
             read = await client.get(_ROUTE)
     assert saved.status_code == HTTPStatus.OK
     assert read.status_code == HTTPStatus.OK

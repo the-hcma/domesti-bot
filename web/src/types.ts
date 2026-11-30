@@ -937,6 +937,7 @@ export interface VisitorModeDeviceOut {
 export interface VisitorModeSettingsIn {
   enabled?: boolean;
   selected_device_ids?: string[];
+  shown_device_ids?: string[];
 }
 
 export interface VisitorModeSettingsOut {

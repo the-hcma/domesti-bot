@@ -259,25 +259,20 @@ def new_light_device_ids(record: VisitorModeStateRecord, devices: Iterable[UIDev
     )
 
 
-def save_visitor_mode_update(
-    cache_path: Path,
-    body: VisitorModeSettingsIn,
-    devices: Iterable[UIDeviceOut],
-) -> None:
+def save_visitor_mode_update(cache_path: Path, body: VisitorModeSettingsIn) -> None:
     """Apply a ``PUT`` body: the switch and/or the operator's selection.
 
-    A selection write records every device in the live roster as known (by family-qualified key), so a light
-    discovered afterwards is told apart from one the operator left unchecked. Enabling with no saved selection
-    stores nothing extra: the lights are pre-selected on read until the operator saves.
+    A selection write records the checklist rows the operator was shown (``shown_device_ids``) as known. A device
+    that was not on that checklist, such as a light discovered while it was open, is not known, so it is new and
+    selected until the next save. Enabling with no saved selection stores nothing extra: the lights are pre-selected
+    on read until the operator saves.
     """
     known_device_ids: frozenset[str] | None = None
     selected_device_ids: frozenset[str] | None = None
-    if body.selected_device_ids is not None:
+    if body.selected_device_ids is not None and body.shown_device_ids is not None:
         previous = load_visitor_mode_state(cache_path)
-        roster_keys = {visitor_device_key(device.family_id, device.id) for device in selectable_devices(devices)}
-        # A device checked before this save is known even while it is away: the operator may uncheck it now,
-        # and that choice must survive its return.
-        known_device_ids = previous.known_device_ids | roster_keys | previous.selected_device_ids
+        shown_keys = frozenset(_normalized_key(raw) for raw in body.shown_device_ids)
+        known_device_ids = previous.known_device_ids | shown_keys
         selected_device_ids = frozenset(_normalized_key(raw) for raw in body.selected_device_ids)
     store_save_update(
         cache_path,
