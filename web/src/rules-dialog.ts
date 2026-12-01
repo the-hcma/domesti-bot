@@ -336,15 +336,15 @@ class RulesHubController {
     tabBar.className = "rules-tab-bar";
     tabBar.setAttribute("role", "tablist");
     for (const tab of [
-      [RulesTabId.Status, "Status"],
       [RulesTabId.Conditions, "Conditions"],
-      [RulesTabId.Rules, "Rules"],
-      [RulesTabId.Geofences, "Geofences"],
-      [RulesTabId.Users, "Users"],
       [RulesTabId.Data, "Data"],
+      [RulesTabId.Geofences, "Geofences"],
+      [RulesTabId.Mail, "Mail"],
+      [RulesTabId.Rules, "Rules"],
+      [RulesTabId.Status, "Status"],
+      [RulesTabId.Users, "Users"],
       [RulesTabId.Vacation, "Vacation"],
       [RulesTabId.Visitor, "Visitors"],
-      [RulesTabId.Mail, "Mail"],
     ] as const) {
       const btn = document.createElement("button");
       btn.type = "button";

@@ -747,3 +747,69 @@ def test_geofence_draw_mode_adds_crosshair_class(
         assert "rules-geofence-draw-mode" in (map_el.get_attribute("class") or "")
     finally:
         context.close()
+
+
+@pytest.mark.browser
+def test_automations_tabs_are_sorted_lexicographically(
+    chromium_browser: Any,
+    landing_base_url: str,
+) -> None:
+    """The Automations tab bar lists its tabs in ASCII order, Visitors included."""
+
+    context = chromium_browser.new_context(viewport={"width": 1280, "height": 800})
+    page = context.new_page()
+    try:
+        page.goto(landing_base_url, wait_until="networkidle", timeout=_BROWSER_GOTO_TIMEOUT_MS)
+        page.locator(".btn-menu").click()
+        page.get_by_role("menuitem", name="Automations").click()
+        page.locator("dialog.rules-dialog").wait_for(state="visible", timeout=_BROWSER_INTERACTION_TIMEOUT_MS)
+        labels = page.locator(".rules-tab-bar .rules-tab").all_inner_texts()
+        assert "Visitors" in labels
+        assert labels == sorted(labels)
+    finally:
+        context.close()
+
+
+def _force_visitor_mode_in_ui_state(page: Any) -> None:
+    """Make ``GET /v1/ui/state`` report visitor mode on without changing the stored switch."""
+
+    def _handle(route: Any) -> None:
+        response = route.fetch()
+        body = response.json()
+        body["visitor_mode"] = {"enabled": True, "protected_device_count": 3}
+        route.fulfill(response=response, json=body)
+
+    page.route("**/v1/ui/state", _handle)
+
+
+@pytest.mark.browser
+def test_visitor_mode_swaps_robot_without_banner_or_header_toggle(
+    chromium_browser: Any,
+    landing_base_url: str,
+) -> None:
+    """Visitor mode changes only the header robot (same size); no banner or toggle appears on the dashboard."""
+
+    # The service worker would answer ``/v1/ui/state`` itself, out of reach of ``page.route``.
+    context = chromium_browser.new_context(viewport={"width": 1280, "height": 800}, service_workers="block")
+    try:
+        plain_page = context.new_page()
+        plain_page.goto(landing_base_url, wait_until="networkidle", timeout=_BROWSER_GOTO_TIMEOUT_MS)
+        plain_page.locator(".brand-mark-svg").wait_for(state="visible", timeout=_BROWSER_INTERACTION_TIMEOUT_MS)
+        plain_box = plain_page.locator(".brand-mark-svg").bounding_box()
+        assert plain_box is not None
+        assert plain_page.locator(".brand-mark-svg-visitors").count() == 0
+
+        page = context.new_page()
+        _force_visitor_mode_in_ui_state(page)
+        page.goto(landing_base_url, wait_until="networkidle", timeout=_BROWSER_GOTO_TIMEOUT_MS)
+        page.locator(".brand-mark-svg-visitors").wait_for(
+            state="visible",
+            timeout=_BROWSER_INTERACTION_TIMEOUT_MS,
+        )
+        visitors_box = page.locator(".brand-mark-svg").bounding_box()
+        assert visitors_box is not None
+        assert (visitors_box["width"], visitors_box["height"]) == (plain_box["width"], plain_box["height"])
+        assert page.locator(".visitor-mode-banner").count() == 0
+        assert page.locator(".visitor-mode-toggle").count() == 0
+    finally:
+        context.close()

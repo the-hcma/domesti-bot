@@ -5,7 +5,10 @@
 // device, plus per-family and global bulk actions.
 
 import { api, HttpError, isBackendTransportFailure } from "./api.js";
-import { RulesTabId } from "./closed-sets.js";
+import {
+  BRAND_ROBOT_VISITORS_LABEL,
+  createBrandRobotSvg,
+} from "./brand-robot.js";
 import { DEVICE_UNRESPONSIVE_ON_LAN, formatDeviceIdentityTooltip } from "./device-identity-tooltip.js";
 import { COMPACT_LAYOUT_MQ } from "./layout-media.js";
 import {
@@ -50,9 +53,6 @@ import {
   showSuccessToast,
 } from "./ui-toast.js";
 import {
-  createVisitorModeBanner,
-  createVisitorModeHeaderToggle,
-  createVisitorsIcon,
   VISITOR_MODE_ABOUT_NOTICE,
   VISITOR_MODE_ABOUT_NOTICE_DETAIL,
   visitorModeView,
@@ -171,7 +171,6 @@ class DomestiBotController {
   // A refresh requested while another is in flight runs once more after it, so a snapshot taken before a
   // write (visitor mode, for one) cannot be the last thing rendered.
   private refreshQueued = false;
-  private visitorModeWriting = false;
   private pollTimer: number | null = null;
   // Keyed by ``familyId\u0000deviceId``. Survives across polls so the
   // tile keeps showing the predicted state even when the backend
@@ -556,23 +555,6 @@ class DomestiBotController {
     });
   }
 
-  private async onToggleVisitorMode(next: boolean): Promise<void> {
-    // One write at a time: a superseded write could commit last and undo the latest choice.
-    if (this.visitorModeWriting) {
-      return;
-    }
-    this.visitorModeWriting = true;
-    try {
-      await api.putVisitorModeSettings({ enabled: next });
-    } catch (err) {
-      const detail = err instanceof HttpError ? err.detail : String(err);
-      showErrorToast(`Could not change visitor mode: ${detail}`);
-    } finally {
-      this.visitorModeWriting = false;
-    }
-    await this.refresh();
-  }
-
   private announceNewPresenceNotices(state: UIStateOut): void {
     // The banner can be scrolled out of view (phones), so a notice that appears while the page
     // is open also gets a toast. Notices already present on first load stay silent.
@@ -910,19 +892,6 @@ class DomestiBotController {
     this.renderOperatorAlert(state.operator_alert);
     const visitorMode = state.visitor_mode ?? { enabled: false, protected_device_count: 0 };
     visitorModeView.enabled = visitorMode.enabled;
-    visitorModeView.protectedDeviceCount = visitorMode.protected_device_count;
-    if (visitorMode.enabled) {
-      this.root.append(
-        createVisitorModeBanner(
-          visitorMode.protected_device_count,
-          isMobileFormFactor() || !this.controlsEnabled()
-            ? null
-            : () => {
-                void openAutomationsHubDialog({ tab: RulesTabId.Visitor });
-              },
-        ),
-      );
-    }
     if (state.families.length > 0) {
       const header = document.createElement("header");
       header.className = "tile-header tile-header-global";
@@ -932,20 +901,6 @@ class DomestiBotController {
       }
       header.append(createBrandMark(this.meta, visitorMode.enabled));
       appendEp1HeaderStatusStrip(header, state);
-      if (!isMobileFormFactor()) {
-        header.append(
-          createVisitorModeHeaderToggle({
-            enabled: visitorMode.enabled,
-            disabled: !this.controlsEnabled() || this.visitorModeWriting,
-            onChooseDevices: () => {
-              void openAutomationsHubDialog({ tab: RulesTabId.Visitor });
-            },
-            onToggle: (next) => {
-              void this.onToggleVisitorMode(next);
-            },
-          }),
-        );
-      }
       const actions = document.createElement("div");
       actions.className = "tile-header-actions";
       const globalBtn = createGlobalBulkOffButton();
@@ -1394,134 +1349,22 @@ function nextStateAfterTileToggle(device: UIDeviceOut): UIDeviceState {
 
 /**
  * Robot mascot: About entry on mobile; decorative on desktop (use ☰ → About).
- * While visitor mode is on, the phone shows a visitors icon instead of the robot;
- * it is still the About entry, because the phone has no ☰ menu.
+ * While visitor mode is on the robot is swapped for the same robot with more robots behind it, at the
+ * same size, on every viewport; on a phone it is still the About entry, which then says visitor mode is on.
  */
 function createBrandMark(meta: MetaOut | null, visitorModeOn = false): HTMLElement {
   const wrap = document.createElement("div");
   wrap.className = "brand-mark";
-  const mobileAbout = isMobileFormFactor();
-  if (mobileAbout && visitorModeOn) {
-    const visitorsBtn = document.createElement("button");
-    visitorsBtn.type = "button";
-    visitorsBtn.className = "brand-mark-icon-btn brand-mark-visitors";
-    visitorsBtn.setAttribute(
-      "aria-label",
-      "Visitor mode is on — About domesti-bot",
-    );
-    visitorsBtn.append(createVisitorsIcon(30));
-    visitorsBtn.addEventListener("click", () => {
-      openAboutDialog(meta);
-    });
-    wrap.append(visitorsBtn);
-    return wrap;
-  }
-
-  const svg = document.createElementNS(SVG_NS, "svg");
-  svg.setAttribute("class", "brand-mark-svg");
-  svg.setAttribute("width", "30");
-  svg.setAttribute("height", "30");
-  svg.setAttribute("viewBox", "0 0 24 24");
-  svg.setAttribute("aria-hidden", "true");
-
-  const body = document.createElementNS(SVG_NS, "rect");
-  body.setAttribute("class", "brand-mark-bm-body");
-  body.setAttribute("x", "5.5");
-  body.setAttribute("y", "12.8");
-  body.setAttribute("width", "13");
-  body.setAttribute("height", "10");
-  body.setAttribute("rx", "2.5");
-  body.setAttribute("stroke-width", "1.2");
-  body.setAttribute("stroke-linecap", "round");
-  body.setAttribute("stroke-linejoin", "round");
-
-  const apron = document.createElementNS(SVG_NS, "path");
-  apron.setAttribute("class", "brand-mark-bm-apron");
-  apron.setAttribute("d", "M6 13.2 L18 13.2 L17.2 20.8 Q12 22.4 6.8 20.8 Z");
-  apron.setAttribute("stroke-width", "1.05");
-  apron.setAttribute("stroke-linecap", "round");
-  apron.setAttribute("stroke-linejoin", "round");
-
-  const waist = document.createElementNS(SVG_NS, "path");
-  waist.setAttribute("class", "brand-mark-bm-waist");
-  waist.setAttribute("d", "M7.5 18.5h9");
-  waist.setAttribute("stroke-width", "1.05");
-  waist.setAttribute("stroke-linecap", "round");
-
-  const neck = document.createElementNS(SVG_NS, "rect");
-  neck.setAttribute("class", "brand-mark-bm-neck");
-  neck.setAttribute("x", "9.4");
-  neck.setAttribute("y", "11.4");
-  neck.setAttribute("width", "5.2");
-  neck.setAttribute("height", "2.4");
-  neck.setAttribute("rx", "0.9");
-  neck.setAttribute("stroke-width", "0.9");
-  neck.setAttribute("stroke-linecap", "round");
-  neck.setAttribute("stroke-linejoin", "round");
-
-  const head = document.createElementNS(SVG_NS, "rect");
-  head.setAttribute("class", "brand-mark-bm-head");
-  head.setAttribute("fill", "none");
-  head.setAttribute("x", "4.8");
-  head.setAttribute("y", "3.35");
-  head.setAttribute("width", "14.4");
-  head.setAttribute("height", "9.05");
-  head.setAttribute("rx", "3.2");
-  head.setAttribute("stroke-width", "1.2");
-  head.setAttribute("stroke-linecap", "round");
-  head.setAttribute("stroke-linejoin", "round");
-
-  const antennaRod = document.createElementNS(SVG_NS, "line");
-  antennaRod.setAttribute("class", "brand-mark-bm-antenna-rod");
-  antennaRod.setAttribute("x1", "12");
-  antennaRod.setAttribute("y1", "3.35");
-  antennaRod.setAttribute("x2", "12");
-  antennaRod.setAttribute("y2", "0.65");
-  antennaRod.setAttribute("stroke-width", "1.15");
-  antennaRod.setAttribute("stroke-linecap", "round");
-
-  const antennaBall = document.createElementNS(SVG_NS, "circle");
-  antennaBall.setAttribute("class", "brand-mark-bm-antenna-ball");
-  antennaBall.setAttribute("cx", "12");
-  antennaBall.setAttribute("cy", "0.55");
-  antennaBall.setAttribute("r", "0.85");
-  antennaBall.setAttribute("stroke-width", "0.55");
-
-  const eyeL = document.createElementNS(SVG_NS, "circle");
-  eyeL.setAttribute("class", "brand-mark-bm-eye");
-  eyeL.setAttribute("cx", "9.15");
-  eyeL.setAttribute("cy", "7.05");
-  eyeL.setAttribute("r", "1.22");
-
-  const eyeR = document.createElementNS(SVG_NS, "circle");
-  eyeR.setAttribute("class", "brand-mark-bm-eye");
-  eyeR.setAttribute("cx", "14.85");
-  eyeR.setAttribute("cy", "7.05");
-  eyeR.setAttribute("r", "1.22");
-
-  const mouth = document.createElementNS(SVG_NS, "path");
-  mouth.setAttribute("class", "brand-mark-bm-mouth");
-  mouth.setAttribute("d", "M8.15 9.35 Q12 11.05 15.85 9.35");
-
-  svg.append(
-    body,
-    apron,
-    waist,
-    neck,
-    head,
-    antennaRod,
-    antennaBall,
-    eyeL,
-    eyeR,
-    mouth,
-  );
-  if (mobileAbout) {
+  const svg = createBrandRobotSvg(visitorModeOn);
+  if (isMobileFormFactor()) {
     const iconBtn = document.createElement("button");
     iconBtn.type = "button";
     iconBtn.className = "brand-mark-icon-btn";
     iconBtn.setAttribute(
       "aria-label",
-      "About domesti-bot — show product information",
+      visitorModeOn
+        ? BRAND_ROBOT_VISITORS_LABEL
+        : "About domesti-bot — show product information",
     );
     iconBtn.append(svg);
     iconBtn.addEventListener("click", () => {
