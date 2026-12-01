@@ -41,9 +41,18 @@ export function devicesGroupedByFamily(
     byFamily.set(device.family_id, list);
   }
   return [...byFamily.keys()].sort().map((familyId) => {
-    const groupDevices = [...(byFamily.get(familyId) ?? [])].sort((left, right) =>
-      deviceSortKey(left).localeCompare(deviceSortKey(right)),
-    );
+    const groupDevices = [...(byFamily.get(familyId) ?? [])].sort((left, right) => {
+      const leftKey = deviceSortKey(left);
+      const rightKey = deviceSortKey(right);
+      // Plain ``<`` / ``>`` keep the ASCII contract in the docstring (``localeCompare`` is locale collation).
+      if (leftKey < rightKey) {
+        return -1;
+      }
+      if (leftKey > rightKey) {
+        return 1;
+      }
+      return 0;
+    });
     return {
       devices: groupDevices,
       familyId,
