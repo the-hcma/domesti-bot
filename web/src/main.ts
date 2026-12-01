@@ -5,7 +5,9 @@
 // device, plus per-family and global bulk actions.
 
 import { api, HttpError, isBackendTransportFailure } from "./api.js";
+import { RulesTabId } from "./closed-sets.js";
 import { DEVICE_UNRESPONSIVE_ON_LAN, formatDeviceIdentityTooltip } from "./device-identity-tooltip.js";
+import { COMPACT_LAYOUT_MQ } from "./layout-media.js";
 import {
   createEp1HeaderOccupancyGlyph,
   createEp1HeaderStatusStrip,
@@ -47,18 +49,16 @@ import {
   showInfoToast,
   showSuccessToast,
 } from "./ui-toast.js";
+import {
+  createVisitorModeBanner,
+  createVisitorModeHeaderToggle,
+  createVisitorsIcon,
+  VISITOR_MODE_ABOUT_NOTICE,
+  VISITOR_MODE_ABOUT_NOTICE_DETAIL,
+  visitorModeView,
+} from "./visitor-mode-ui.js";
 
 const APP_ROOT_ID = "app";
-
-/** Viewport / device query for compact tiles + compact header chrome.
- *
- * Portrait phones match ``max-width: 768px``. Landscape phones often have a CSS
- * width above 768 (e.g. ~844–932) while height is phone-sized — without the
- * second clause they incorrectly get comfortable layout (one-line EP1 readings
- * and the long bulk-off sentence instead of icons).
- */
-const COMPACT_LAYOUT_MQ =
-  "(max-width: 768px), (max-height: 560px) and (hover: none) and (pointer: coarse)";
 
 /** Compact tile labels: binary-search bounds for fitted label size (px). */
 const COMPACT_LABEL_FONT_MIN_PX = 11;
@@ -168,6 +168,10 @@ class DomestiBotController {
   private pollTransportFailureStreak = 0;
   private static readonly POLL_TRANSPORT_FAILURES_BEFORE_VERIFY = 1;
   private refreshInFlight = false;
+  // A refresh requested while another is in flight runs once more after it, so a snapshot taken before a
+  // write (visitor mode, for one) cannot be the last thing rendered.
+  private refreshQueued = false;
+  private visitorModeWriting = false;
   private pollTimer: number | null = null;
   // Keyed by ``familyId\u0000deviceId``. Survives across polls so the
   // tile keeps showing the predicted state even when the backend
@@ -552,6 +556,23 @@ class DomestiBotController {
     });
   }
 
+  private async onToggleVisitorMode(next: boolean): Promise<void> {
+    // One write at a time: a superseded write could commit last and undo the latest choice.
+    if (this.visitorModeWriting) {
+      return;
+    }
+    this.visitorModeWriting = true;
+    try {
+      await api.putVisitorModeSettings({ enabled: next });
+    } catch (err) {
+      const detail = err instanceof HttpError ? err.detail : String(err);
+      showErrorToast(`Could not change visitor mode: ${detail}`);
+    } finally {
+      this.visitorModeWriting = false;
+    }
+    await this.refresh();
+  }
+
   private announceNewPresenceNotices(state: UIStateOut): void {
     // The banner can be scrolled out of view (phones), so a notice that appears while the page
     // is open also gets a toast. Notices already present on first load stay silent.
@@ -804,6 +825,7 @@ class DomestiBotController {
 
   private async refresh(): Promise<void> {
     if (this.refreshInFlight) {
+      this.refreshQueued = true;
       return;
     }
     this.refreshInFlight = true;
@@ -822,6 +844,10 @@ class DomestiBotController {
       }
     } finally {
       this.refreshInFlight = false;
+      if (this.refreshQueued) {
+        this.refreshQueued = false;
+        void this.refresh();
+      }
     }
   }
 
@@ -882,6 +908,21 @@ class DomestiBotController {
     this.root.dataset["layout"] = isMobileFormFactor() ? DataLayout.Compact : DataLayout.Comfortable;
     this.renderPresenceNotices(state.presence_notices);
     this.renderOperatorAlert(state.operator_alert);
+    const visitorMode = state.visitor_mode ?? { enabled: false, protected_device_count: 0 };
+    visitorModeView.enabled = visitorMode.enabled;
+    visitorModeView.protectedDeviceCount = visitorMode.protected_device_count;
+    if (visitorMode.enabled) {
+      this.root.append(
+        createVisitorModeBanner(
+          visitorMode.protected_device_count,
+          isMobileFormFactor() || !this.controlsEnabled()
+            ? null
+            : () => {
+                void openAutomationsHubDialog({ tab: RulesTabId.Visitor });
+              },
+        ),
+      );
+    }
     if (state.families.length > 0) {
       const header = document.createElement("header");
       header.className = "tile-header tile-header-global";
@@ -889,8 +930,22 @@ class DomestiBotController {
       if (menu !== null) {
         header.append(menu);
       }
-      header.append(createBrandMark(this.meta));
+      header.append(createBrandMark(this.meta, visitorMode.enabled));
       appendEp1HeaderStatusStrip(header, state);
+      if (!isMobileFormFactor()) {
+        header.append(
+          createVisitorModeHeaderToggle({
+            enabled: visitorMode.enabled,
+            disabled: !this.controlsEnabled() || this.visitorModeWriting,
+            onChooseDevices: () => {
+              void openAutomationsHubDialog({ tab: RulesTabId.Visitor });
+            },
+            onToggle: (next) => {
+              void this.onToggleVisitorMode(next);
+            },
+          }),
+        );
+      }
       const actions = document.createElement("div");
       actions.className = "tile-header-actions";
       const globalBtn = createGlobalBulkOffButton();
@@ -912,7 +967,7 @@ class DomestiBotController {
       const sparseActions = document.createElement("div");
       sparseActions.className = "tile-header-actions tile-header-actions-sparse";
       sparseActions.append(createTileHeaderEndIcons(null));
-      emptyHead.append(createBrandMark(this.meta), sparseActions);
+      emptyHead.append(createBrandMark(this.meta, visitorMode.enabled), sparseActions);
       this.root.append(emptyHead);
       const panel = document.createElement("section");
       panel.className = "tile-empty-discovery";
@@ -1337,11 +1392,30 @@ function nextStateAfterTileToggle(device: UIDeviceOut): UIDeviceState {
   }
 }
 
-/** Robot mascot: About entry on mobile; decorative on desktop (use ☰ → About). */
-function createBrandMark(meta: MetaOut | null): HTMLElement {
+/**
+ * Robot mascot: About entry on mobile; decorative on desktop (use ☰ → About).
+ * While visitor mode is on, the phone shows a visitors icon instead of the robot;
+ * it is still the About entry, because the phone has no ☰ menu.
+ */
+function createBrandMark(meta: MetaOut | null, visitorModeOn = false): HTMLElement {
   const wrap = document.createElement("div");
   wrap.className = "brand-mark";
   const mobileAbout = isMobileFormFactor();
+  if (mobileAbout && visitorModeOn) {
+    const visitorsBtn = document.createElement("button");
+    visitorsBtn.type = "button";
+    visitorsBtn.className = "brand-mark-icon-btn brand-mark-visitors";
+    visitorsBtn.setAttribute(
+      "aria-label",
+      "Visitor mode is on — About domesti-bot",
+    );
+    visitorsBtn.append(createVisitorsIcon(30));
+    visitorsBtn.addEventListener("click", () => {
+      openAboutDialog(meta);
+    });
+    wrap.append(visitorsBtn);
+    return wrap;
+  }
 
   const svg = document.createElementNS(SVG_NS, "svg");
   svg.setAttribute("class", "brand-mark-svg");
@@ -2043,7 +2117,14 @@ function appendAboutContent(body: HTMLElement, meta: MetaOut | null): void {
   repo.target = "_blank";
   repo.rel = "noopener noreferrer";
   repo.textContent = ABOUT_REPO_LABEL;
-  body.append(tagline, copyright, license, version, repo);
+  body.append(tagline);
+  if (visitorModeView.enabled) {
+    const visitors = document.createElement("p");
+    visitors.className = "about-dialog-visitor-mode";
+    visitors.textContent = `${VISITOR_MODE_ABOUT_NOTICE} ${VISITOR_MODE_ABOUT_NOTICE_DETAIL}`;
+    body.append(visitors);
+  }
+  body.append(copyright, license, version, repo);
 }
 
 /**

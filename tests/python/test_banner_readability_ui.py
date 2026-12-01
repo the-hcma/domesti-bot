@@ -293,6 +293,19 @@ _FILLED_COMPONENTS: list[tuple[str, str, str, str]] = [
         ".action-toast-message",
     ),
     ("bulk-button", '<button class="btn btn-bulk">Turn off all</button>', ".btn-bulk", ".btn-bulk"),
+    (
+        "visitor-mode-banner",
+        '<div class="visitor-mode-banner"><p class="visitor-mode-banner-message">Visitor mode is on</p></div>',
+        ".visitor-mode-banner",
+        ".visitor-mode-banner-message",
+    ),
+    (
+        "visitor-mode-toggle-on",
+        '<div class="visitor-mode-toggle"><button class="visitor-mode-toggle-btn" data-on="true">Visitor mode is on'
+        "</button></div>",
+        '.visitor-mode-toggle-btn[data-on="true"]',
+        '.visitor-mode-toggle-btn[data-on="true"]',
+    ),
     ("danger-button", '<button class="btn btn-danger">Delete</button>', ".btn-danger", ".btn-danger"),
     (
         "rules-broken-badge",

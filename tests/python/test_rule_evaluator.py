@@ -22,7 +22,14 @@ from app.api.schemas import (
     UsersInsideGeofenceForSCondition,
     UsersOutsideGeofenceForSCondition,
 )
-from app.device_enums import DeviceConditionState, DeviceFamilyId, RuleDeviceActionType, RuleTrigger
+from app.device_enums import (
+    DeviceConditionState,
+    DeviceFamilyId,
+    RuleActionSkipReason,
+    RuleDeviceActionType,
+    RuleEvaluationOutcome,
+    RuleTrigger,
+)
 from app.domesti_bot_cli import DeviceManagersState
 from app.kasa_device_manager import KasaDeviceManager
 from app.location_history_retention import default_location_history_retention
@@ -32,12 +39,15 @@ from app.rule_actions import (
     RuleDeviceDispatchResult,
     RuleNotificationEmailOutcome,
 )
+from app.rule_device_action_outcome import RuleDeviceActionOutcome
 from app.rule_evaluator import (
     GeofenceTransition,
     RuleEvaluator,
+    _RuleRuntimeState,
     _user_triggered_geofence_edge,
 )
 from app.rules_store import GeofenceRecord, UserRecord, replace_geofences, replace_users
+from app.visitor_mode import visitor_skip_status_detail
 
 
 class _FakeKasa:
@@ -1555,6 +1565,287 @@ async def test_rule_evaluator_records_fire_when_email_sent_despite_action_errors
         )
     ]
     assert len(fired_logs) == 1
+
+
+async def test_rule_evaluator_records_visitor_mode_skip_beside_the_fire(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    bundle = tmp_path / "rules.json"
+    db = tmp_path / "discovery.sqlite"
+    notify_rule = _arrive_home_rule(cooldown_s=300).model_copy(
+        update={
+            "device_actions": [
+                RuleDeviceActionOut(
+                    family_id=DeviceFamilyId.KASA,
+                    device_id="Front door lights",
+                    action=RuleDeviceActionType.TURN_OFF,
+                ),
+            ],
+            "notification_emails": ["ops@example.com"],
+            "notify_on_fire": True,
+        },
+    )
+    _write_bundle(bundle, notify_rule)
+    monkeypatch.setenv("DOMESTI_AUTOMATION_RULES_FILE", str(bundle))
+
+    device = _FakeKasa("192.168.1.20", "Front door lights")
+    clock = {"now": 1_700_000_000.0}
+    _seed_presence_db(
+        db,
+        user_id="henrique",
+        lat=44.0,
+        lon=-73.0,
+        fix_at=clock["now"] - 400.0,
+        reported_at=clock["now"] - 400.0,
+    )
+    evaluator = RuleEvaluator(
+        cache_path=db,
+        device_state_getter=lambda: DeviceManagersState(
+            kasa_mgr=_kasa_mgr([device]),
+            sonos_mgr=None,
+            tailwind_mgr=None,
+            androidtv_mgr=None,
+            ep1_mgr=None,
+            vizio_mgr=None,
+            cache_path=db,
+            args=argparse.Namespace(),
+        ),
+        now_fn=lambda: clock["now"],
+    )
+    clock["now"] += 60.0
+    upsert_user_location(
+        db,
+        UserLocationRecord(
+            user_id="henrique",
+            lat=41.194085,
+            lon=-73.888365,
+            accuracy_m=20,
+            fix_at=clock["now"],
+            reported_at=clock["now"],
+            source="test",
+        ),
+        retention=default_location_history_retention(),
+    )
+    with (
+        patch(
+            "app.rule_evaluator.dispatch_rule_device_actions",
+            return_value=RuleDeviceDispatchResult(
+                action_outcomes=(
+                    RuleDeviceActionOutcome(
+                        action=RuleDeviceActionType.TURN_OFF,
+                        after_state="on",
+                        before_state="on",
+                        completed_at=clock["now"],
+                        device_id="aa:bb:cc:dd:ee:01",
+                        display_name="Front door lights",
+                        error=None,
+                        family_id=DeviceFamilyId.KASA,
+                        probable=False,
+                        skipped_reason=RuleActionSkipReason.VISITOR_MODE,
+                        succeeded=False,
+                    ),
+                ),
+                errors=(),
+                probable_successes=(),
+            ),
+        ),
+        patch(
+            "app.rule_evaluator.send_rule_notification_email",
+            return_value=RuleNotificationEmailOutcome.sent_to(["ops@example.com"]),
+        ),
+        patch("app.rule_evaluator._LOGGER.info"),
+        patch("app.rule_evaluator._LOGGER.warning"),
+    ):
+        await evaluator.on_location_update("henrique")
+
+    fire_state = evaluator.fire_state_for_rule("arrive-home")
+    assert fire_state.last_fired_at == clock["now"]
+    assert fire_state.last_outcome == RuleEvaluationOutcome.FIRED.value
+    assert fire_state.last_skip_reason == RuleActionSkipReason.VISITOR_MODE.value
+    assert fire_state.last_skip_detail is not None
+    assert "Front door lights" in fire_state.last_skip_detail
+    assert fire_state.last_error is None
+
+
+def test_deferred_visitor_skip_after_a_restart_keeps_the_skip_already_stored_for_the_fire(tmp_path: Path) -> None:
+    evaluator = RuleEvaluator(
+        cache_path=tmp_path / "discovery.sqlite",
+        device_state_getter=lambda: None,
+        now_fn=lambda: 1_700_000_100.0,
+    )
+    stored = visitor_skip_status_detail([_visitor_skip_outcome("aa:bb:cc:dd:ee:01", "Kitchen lamp")])
+    # After a restart the in-memory accumulator is empty but the stored status still belongs to this fire.
+    evaluator._rule_state["arrive-home"] = _RuleRuntimeState(
+        last_fired_at=1_700_000_000.0,
+        last_outcome=RuleEvaluationOutcome.FIRED.value,
+        last_skip_detail=stored,
+        last_skip_reason=RuleActionSkipReason.VISITOR_MODE.value,
+    )
+    evaluator._record_deferred_visitor_skip(
+        "arrive-home", 1_700_000_000.0, [_visitor_skip_outcome("aa:bb:cc:dd:ee:02", "Porch")]
+    )
+    fire_state = evaluator.fire_state_for_rule("arrive-home")
+    assert fire_state.last_skip_detail is not None
+    assert "Kitchen lamp" in fire_state.last_skip_detail
+    assert "Porch" in fire_state.last_skip_detail
+
+
+@pytest.mark.asyncio
+async def test_rule_evaluator_records_visitor_skip_when_dispatch_also_reported_an_error(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    bundle = tmp_path / "rules.json"
+    db = tmp_path / "discovery.sqlite"
+    rule = _arrive_home_rule(cooldown_s=300).model_copy(
+        update={
+            "device_actions": [
+                RuleDeviceActionOut(
+                    family_id=DeviceFamilyId.KASA,
+                    device_id="Front door lights",
+                    action=RuleDeviceActionType.TURN_OFF,
+                ),
+            ],
+            "notification_emails": [],
+            "notify_on_fire": False,
+        },
+    )
+    _write_bundle(bundle, rule)
+    monkeypatch.setenv("DOMESTI_AUTOMATION_RULES_FILE", str(bundle))
+
+    device = _FakeKasa("192.168.1.20", "Front door lights")
+    clock = {"now": 1_700_000_000.0}
+    _seed_presence_db(
+        db,
+        user_id="henrique",
+        lat=44.0,
+        lon=-73.0,
+        fix_at=clock["now"] - 400.0,
+        reported_at=clock["now"] - 400.0,
+    )
+    evaluator = RuleEvaluator(
+        cache_path=db,
+        device_state_getter=lambda: DeviceManagersState(
+            kasa_mgr=_kasa_mgr([device]),
+            sonos_mgr=None,
+            tailwind_mgr=None,
+            androidtv_mgr=None,
+            ep1_mgr=None,
+            vizio_mgr=None,
+            cache_path=db,
+            args=argparse.Namespace(),
+        ),
+        now_fn=lambda: clock["now"],
+    )
+    clock["now"] += 60.0
+    upsert_user_location(
+        db,
+        UserLocationRecord(
+            user_id="henrique",
+            lat=41.194085,
+            lon=-73.888365,
+            accuracy_m=20,
+            fix_at=clock["now"],
+            reported_at=clock["now"],
+            source="test",
+        ),
+        retention=default_location_history_retention(),
+    )
+    with (
+        patch(
+            "app.rule_evaluator.dispatch_rule_device_actions",
+            return_value=RuleDeviceDispatchResult(
+                action_outcomes=(
+                    RuleDeviceActionOutcome(
+                        action=RuleDeviceActionType.TURN_OFF,
+                        after_state="on",
+                        before_state="on",
+                        completed_at=clock["now"],
+                        device_id="aa:bb:cc:dd:ee:01",
+                        display_name="Front door lights",
+                        error=None,
+                        family_id=DeviceFamilyId.KASA,
+                        probable=False,
+                        skipped_reason=RuleActionSkipReason.VISITOR_MODE,
+                        succeeded=False,
+                    ),
+                ),
+                errors=("Unknown Kasa device: 'Garage'",),
+                probable_successes=(),
+            ),
+        ),
+        patch("app.rule_evaluator._LOGGER.info"),
+        patch("app.rule_evaluator._LOGGER.warning"),
+    ):
+        await evaluator.on_location_update("henrique")
+
+    fire_state = evaluator.fire_state_for_rule("arrive-home")
+    assert fire_state.last_outcome == RuleEvaluationOutcome.FIRED.value
+    assert fire_state.last_skip_reason == RuleActionSkipReason.VISITOR_MODE.value
+    assert fire_state.last_skip_detail is not None
+    assert "Front door lights" in fire_state.last_skip_detail
+
+
+def _visitor_skip_outcome(device_id: str, display_name: str) -> RuleDeviceActionOutcome:
+    return RuleDeviceActionOutcome(
+        action=RuleDeviceActionType.TURN_OFF,
+        after_state="on",
+        before_state="on",
+        completed_at=1_700_000_000.0,
+        device_id=device_id,
+        display_name=display_name,
+        error=None,
+        family_id=DeviceFamilyId.KASA,
+        probable=False,
+        skipped_reason=RuleActionSkipReason.VISITOR_MODE,
+        succeeded=False,
+    )
+
+
+def test_deferred_visitor_skips_accumulate_for_the_fire_they_belong_to(tmp_path: Path) -> None:
+    evaluator = RuleEvaluator(
+        cache_path=tmp_path / "discovery.sqlite",
+        device_state_getter=lambda: None,
+        now_fn=lambda: 1_700_000_100.0,
+    )
+    evaluator._rule_state["arrive-home"] = _RuleRuntimeState(
+        last_fired_at=1_700_000_000.0,
+        last_outcome=RuleEvaluationOutcome.FIRED.value,
+    )
+    evaluator._record_deferred_visitor_skip(
+        "arrive-home", 1_700_000_000.0, [_visitor_skip_outcome("aa:bb:cc:dd:ee:01", "Kitchen lamp")]
+    )
+    evaluator._record_deferred_visitor_skip(
+        "arrive-home", 1_700_000_000.0, [_visitor_skip_outcome("aa:bb:cc:dd:ee:02", "Porch")]
+    )
+    fire_state = evaluator.fire_state_for_rule("arrive-home")
+    assert fire_state.last_skip_reason == RuleActionSkipReason.VISITOR_MODE.value
+    assert fire_state.last_skip_detail is not None
+    assert "Kitchen lamp" in fire_state.last_skip_detail
+    assert "Porch" in fire_state.last_skip_detail
+
+
+def test_deferred_visitor_skip_leaves_a_newer_evaluation_alone(tmp_path: Path) -> None:
+    evaluator = RuleEvaluator(
+        cache_path=tmp_path / "discovery.sqlite",
+        device_state_getter=lambda: None,
+        now_fn=lambda: 1_700_000_100.0,
+    )
+    evaluator._rule_state["arrive-home"] = _RuleRuntimeState(
+        last_evaluated_at=1_700_000_050.0,
+        last_fired_at=1_700_000_000.0,
+        last_outcome=RuleEvaluationOutcome.SKIPPED.value,
+        last_skip_detail="cooldown in effect",
+        last_skip_reason="cooldown",
+    )
+    evaluator._record_deferred_visitor_skip(
+        "arrive-home", 1_700_000_000.0, [_visitor_skip_outcome("aa:bb:cc:dd:ee:01", "Kitchen lamp")]
+    )
+    fire_state = evaluator.fire_state_for_rule("arrive-home")
+    assert fire_state.last_outcome == RuleEvaluationOutcome.SKIPPED.value
+    assert fire_state.last_skip_detail == "cooldown in effect"
+    assert fire_state.last_skip_reason == "cooldown"
 
 
 def _away_shutdown_rule(*, cooldown_s: int) -> RuleOut:

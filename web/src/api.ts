@@ -57,6 +57,8 @@ import type {
   VacationModeSettingsStatusOut,
   VacationModeTestEmailIn,
   VacationModeTestEmailOut,
+  VisitorModeSettingsIn,
+  VisitorModeSettingsOut,
   KasaCredentialsSetIn,
   KasaCredentialsSetOut,
   DiscoveryRefreshOut,
@@ -384,6 +386,9 @@ export const api = {
   fetchVacationModeSettings(): Promise<VacationModeSettingsStatusOut> {
     return call<VacationModeSettingsStatusOut>("GET", "/v1/rules/settings/vacation-mode");
   },
+  fetchVisitorModeSettings(): Promise<VisitorModeSettingsOut> {
+    return call<VisitorModeSettingsOut>("GET", "/v1/rules/settings/visitor-mode");
+  },
   fetchSensorCollectionSensors(): Promise<SensorCollectionSensorsOut> {
     return call<SensorCollectionSensorsOut>("GET", "/v1/sensor-collection/sensors");
   },
@@ -445,6 +450,15 @@ export const api = {
       "PUT",
       "/v1/rules/settings/vacation-mode",
       settings,
+    );
+  },
+  putVisitorModeSettings(
+    body: VisitorModeSettingsIn,
+  ): Promise<VisitorModeSettingsOut> {
+    return call<VisitorModeSettingsOut>(
+      "PUT",
+      "/v1/rules/settings/visitor-mode",
+      body,
     );
   },
   sendVacationModeTestEmail(

@@ -14,6 +14,7 @@ from app.astronomical_phrasing import format_duration_minutes
 from app.device_display import format_device_display
 from app.outbound_email import (
     append_provenance_footer,
+    automations_visitor_mode_url,
     domesti_public_base_url,
     rule_fire_provenance_footer,
     rule_held_off_provenance_footer,
@@ -54,6 +55,13 @@ RULE_FIRE_REACTION_TEMPLATE = "Reaction: {duration}"
 RULE_FIRE_SUN_TIMING_HEADING = "Sun timing"
 RULE_FIRE_TIMELINE_HEADING = "Timeline"
 RULE_FIRE_TIMING_HEADING = "Timing"
+RULE_FIRE_VISITOR_MODE_LINK_LABEL = "Open Automations → Visitor mode"
+RULE_FIRE_VISITOR_MODE_NOTE = (
+    "Visitor mode was on when these device actions were skipped, so the devices listed as not carried out "
+    "were left as they were on purpose. If visitor mode is still on, turn it off in domesti-bot to let "
+    "automations turn those devices off again."
+)
+RULE_FIRE_VISITOR_MODE_SKIPPED_TEMPLATE = "{device} ({family}): did not {verb} because visitor mode was on, at {when}"
 RULE_HELD_OFF_HEADING = "Held off by a manual turn-off"
 RULE_HELD_OFF_HOLD_TEMPLATE = (
     "{detail}. It was turned off at {when}, and this rule stays out of the way for {window} after that."
@@ -179,6 +187,12 @@ def build_rule_notification_bodies(
         plain_parts.append("")
     if cancelled_remaining:
         plain_parts.extend([RULE_FIRE_ACTIONS_CANCELLED_NOTE, ""])
+    visitor_mode_skipped = any(outcome.skipped_reason is not None for outcome in device_action_outcomes)
+    visitor_mode_url = automations_visitor_mode_url(cache_path) if visitor_mode_skipped else None
+    if visitor_mode_skipped:
+        plain_parts.extend([RULE_FIRE_VISITOR_MODE_NOTE, ""])
+        if visitor_mode_url is not None:
+            plain_parts.extend([f"{RULE_FIRE_VISITOR_MODE_LINK_LABEL}: {visitor_mode_url}", ""])
     if status_url is not None:
         plain_parts.append(f"View live status: {status_url}")
     else:
@@ -224,6 +238,12 @@ def build_rule_notification_bodies(
             html_parts.append(f"<p>{safe_message}</p>")
     if cancelled_remaining:
         html_parts.append(f"<p>{escape(RULE_FIRE_ACTIONS_CANCELLED_NOTE, quote=False)}</p>")
+    if visitor_mode_skipped:
+        html_parts.append(f"<p>{escape(RULE_FIRE_VISITOR_MODE_NOTE, quote=False)}</p>")
+        if visitor_mode_url is not None:
+            safe_visitor_url = escape(visitor_mode_url, quote=True)
+            safe_visitor_label = escape(RULE_FIRE_VISITOR_MODE_LINK_LABEL, quote=False)
+            html_parts.append(f'<p><a href="{safe_visitor_url}">{safe_visitor_label}</a></p>')
     if status_url is not None:
         safe_label = escape(rule.label, quote=False)
         safe_url = escape(status_url, quote=True)
@@ -336,6 +356,13 @@ def format_device_action_outcome_line(outcome: RuleDeviceActionOutcome) -> str:
     family = outcome.family_id.display_name()
     when = format_completed_at_local(outcome.completed_at)
     device = format_device_display(outcome.device_id, outcome.display_name)
+    if outcome.skipped_reason is not None:
+        return RULE_FIRE_VISITOR_MODE_SKIPPED_TEMPLATE.format(
+            device=device,
+            family=family,
+            verb=outcome.action.display_label(),
+            when=when,
+        )
     if not outcome.succeeded:
         before = outcome.before_state or "unknown"
         after = outcome.after_state or "unknown"

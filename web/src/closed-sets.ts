@@ -254,8 +254,15 @@ export const RulesTabId = {
   Status: "status",
   Users: "users",
   Vacation: "vacation",
+  Visitor: "visitor",
 } as const;
 export type RulesTabId = (typeof RulesTabId)[keyof typeof RulesTabId];
+
+/** Why a rule's device action was skipped (``last_skip_reason`` on the rule status). */
+export const RuleSkipReason = {
+  VisitorMode: "visitor_mode",
+} as const;
+export type RuleSkipReason = (typeof RuleSkipReason)[keyof typeof RuleSkipReason];
 
 /** Chart time window for Automations → Data. */
 export const SensorChartWindow = {

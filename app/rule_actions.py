@@ -12,16 +12,20 @@ from kasa.exceptions import _ConnectionError
 
 from app.api.schemas import RuleDeviceActionOut, RuleOut, normalized_rule_notification_emails
 from app.api.ui_state import (
+    build_ui_state,
     find_ep1_by_id,
     find_kasa_by_host,
     find_sonos_by_identifier,
     find_tailwind_by_identifier,
     find_vizio_by_id,
 )
+from app.device_display import format_device_display
 from app.device_enums import (
     DeviceConditionState,
     DeviceFamilyId,
     Ep1ReadingMetric,
+    RuleActionDirection,
+    RuleActionSkipReason,
     RuleDeviceActionType,
 )
 from app.device_manager import NotInitializedError
@@ -47,6 +51,7 @@ from app.rule_notification import (
 )
 from app.smtp_service import SmtpDeliveryResult
 from app.sonos_device_manager import SonosDeviceManager, SonosTransitionUnavailableError
+from app.visitor_mode import load_visitor_mode_gate
 from app.vizio_device_manager import VizioDeviceManager
 
 if TYPE_CHECKING:
@@ -445,12 +450,27 @@ async def dispatch_rule_device_actions(
     state: DeviceManagersState,
     actions: list[RuleDeviceActionOut],
 ) -> RuleDeviceDispatchResult:
-    """Run device actions sequentially; collect outcomes and errors."""
+    """Run device actions sequentially; collect outcomes and errors.
+
+    While visitor mode is on, an *off*-direction action (turn off / pause / close) on a protected device is
+    not dispatched; it is recorded as a skipped outcome instead (:mod:`app.visitor_mode`).
+    """
     errors: list[str] = []
     probable_successes: list[str] = []
     action_outcomes: list[RuleDeviceActionOutcome] = []
     for action in actions:
         before_state = snapshot_device_action_state(state, action)
+        skipped_device_id = _visitor_mode_skipped_device_id(state, action)
+        if skipped_device_id is not None:
+            action_outcomes.append(
+                _visitor_mode_skip_outcome(
+                    state,
+                    action,
+                    before_state=before_state,
+                    device_id=skipped_device_id,
+                )
+            )
+            continue
         try:
             await dispatch_device_action(state, action)
         except RuleActionDispatchError as exc:
@@ -938,3 +958,71 @@ def _resolve_backend_identifier(
             return resolve_vizio_identifier_by_label(state.vizio_mgr, device_id)
         case _:
             return None
+
+
+def _visitor_mode_skipped_device_id(state: DeviceManagersState, action: RuleDeviceActionOut) -> str | None:
+    """Return the device id to record when visitor mode keeps ``action`` from running, else ``None``.
+
+    Read for each off-direction action, so visitor mode switched on during a batch applies to the rest of it. A
+    failure to read the visitor-mode state fails open (the action runs) and is logged; a failure to read the device
+    roster fails closed inside :func:`app.visitor_mode.load_visitor_mode_gate`.
+    """
+    if action.action.direction() != RuleActionDirection.OFF:
+        return None
+    try:
+        gate = load_visitor_mode_gate(
+            state.cache_path,
+            lambda: [
+                device
+                for family in build_ui_state(state, cache_path=state.cache_path).families
+                for device in family.devices
+            ],
+        )
+    except Exception:
+        _LOGGER.exception("[rules] could not read visitor mode; running device actions as usual")
+        return None
+    if gate is None:
+        return None
+    return gate.skipped_device_id(action, resolved_device_id=_visitor_mode_resolved_device_id(state, action))
+
+
+def _visitor_mode_resolved_device_id(state: DeviceManagersState, action: RuleDeviceActionOut) -> str | None:
+    """Return the canonical id dispatch will act on for ``action``, or ``None`` when its name does not resolve.
+
+    Uses the same resolver :func:`dispatch_device_action` calls, so the visitor gate and dispatch agree on the device.
+    """
+    try:
+        return _resolve_backend_identifier(state, family_id=action.family_id, device_id=action.device_id)
+    except (NotInitializedError, RuleActionDispatchError):
+        return None
+
+
+def _visitor_mode_skip_outcome(
+    state: DeviceManagersState,
+    action: RuleDeviceActionOut,
+    *,
+    before_state: DeviceConditionState | None,
+    device_id: str,
+) -> RuleDeviceActionOutcome:
+    """Record an action that visitor mode kept from running; the device is left as it was."""
+    display_name = resolve_rule_device_display_name(state, action)
+    _LOGGER.info(
+        "[rules] skipped device action family=%s device=%s action=%s reason=%s",
+        action.family_id,
+        format_device_display(device_id, display_name),
+        action.action,
+        RuleActionSkipReason.VISITOR_MODE,
+    )
+    return RuleDeviceActionOutcome(
+        action=action.action,
+        after_state=before_state,
+        before_state=before_state,
+        completed_at=time.time(),
+        device_id=device_id,
+        display_name=display_name,
+        error=None,
+        family_id=action.family_id,
+        probable=False,
+        skipped_reason=RuleActionSkipReason.VISITOR_MODE,
+        succeeded=False,
+    )

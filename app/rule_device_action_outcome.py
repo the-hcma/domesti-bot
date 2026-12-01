@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from app.device_enums import DeviceFamilyId, RuleDeviceActionType
+from app.device_enums import DeviceFamilyId, RuleActionSkipReason, RuleDeviceActionType
 
 
 @dataclass(frozen=True)
@@ -22,6 +22,7 @@ class RuleDeviceActionOutcome:
     family_id: DeviceFamilyId
     probable: bool
     succeeded: bool
+    skipped_reason: RuleActionSkipReason | None = None
 
     @classmethod
     def from_json_dict(cls, raw: dict[str, Any]) -> RuleDeviceActionOutcome:
@@ -38,6 +39,7 @@ class RuleDeviceActionOutcome:
             family_id=DeviceFamilyId(str(raw["family_id"])),
             probable=bool(raw["probable"]),
             succeeded=bool(raw["succeeded"]),
+            skipped_reason=_optional_skip_reason(raw.get("skipped_reason")),
         )
 
     def to_json_dict(self) -> dict[str, Any]:
@@ -53,8 +55,15 @@ class RuleDeviceActionOutcome:
             "error": self.error,
             "family_id": self.family_id.value,
             "probable": self.probable,
+            "skipped_reason": None if self.skipped_reason is None else self.skipped_reason.value,
             "succeeded": self.succeeded,
         }
+
+
+def _optional_skip_reason(value: object) -> RuleActionSkipReason | None:
+    if value is None:
+        return None
+    return RuleActionSkipReason(str(value))
 
 
 def _optional_str(value: object) -> str | None:

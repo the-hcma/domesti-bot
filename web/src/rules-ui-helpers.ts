@@ -1,5 +1,6 @@
 // Shared Automations hub UI helpers (info badges, family labels, toggles).
 
+import { RuleSkipReason } from "./closed-sets.js";
 import { createAuditedTimeElement } from "./format-timestamp.js";
 import { RuleTrigger } from "./types.js";
 
@@ -387,6 +388,27 @@ export function appendRuleLastMetLine(
     detail.textContent = rule.scheduled_detail;
     parent.append(detail);
   }
+}
+
+/** Show why a fired rule left devices alone (visitor mode), when its last fire skipped any. */
+export function appendRuleSkipDetail(
+  parent: HTMLElement,
+  rule: {
+    last_skip_detail?: string | null;
+    last_skip_reason?: string | null;
+  },
+): void {
+  if (
+    rule.last_skip_reason !== RuleSkipReason.VisitorMode ||
+    rule.last_skip_detail == null ||
+    rule.last_skip_detail === ""
+  ) {
+    return;
+  }
+  const skipped = document.createElement("p");
+  skipped.className = "rules-card-meta rules-card-visitor-skip";
+  skipped.textContent = rule.last_skip_detail;
+  parent.append(skipped);
 }
 
 export function preventBrowserAutofill(input: HTMLInputElement): void {

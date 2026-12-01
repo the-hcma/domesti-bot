@@ -12,6 +12,7 @@ import pytest
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _EP1_HEADER_TS = _REPO_ROOT / "web" / "src" / "ep1-header-status.ts"
 _INDEX_HTML_PATH = _REPO_ROOT / "app" / "api" / "static" / "index.html"
+_LAYOUT_MEDIA_TS = _REPO_ROOT / "web" / "src" / "layout-media.ts"
 _MAIN_TS = _REPO_ROOT / "web" / "src" / "main.ts"
 
 
@@ -564,15 +565,14 @@ def test_main_uses_icon_bulk_off_on_compact() -> None:
     assert src.count("createTileHeaderEndIcons(null)") >= 3
     assert "errHead.append(createBrandMark(this.meta), createTileHeaderEndIcons(null))" in src
     assert "loadHead.append(createBrandMark(this.meta), createTileHeaderEndIcons(null))" in src
-    # Landscape phones: height + coarse pointer, not width alone (see COMPACT_LAYOUT_MQ).
-    assert "max-height: 560px" in src
-    assert "pointer: coarse" in src
+    # Landscape phones: height + coarse pointer, not width alone (the query lives in layout-media.ts).
+    assert 'import { COMPACT_LAYOUT_MQ } from "./layout-media.js"' in src
     assert "°C · " in src
 
 
 def test_compact_layout_mq_css_matches_main() -> None:
-    """Phone compact MQ in main.ts and index.html @media must be identical."""
-    main_mq = _compact_layout_mq_from_main(_MAIN_TS.read_text(encoding="utf-8"))
+    """Phone compact MQ in layout-media.ts and index.html @media must be identical."""
+    main_mq = _compact_layout_mq_from_main(_LAYOUT_MEDIA_TS.read_text(encoding="utf-8"))
     css_mq = _compact_layout_mq_from_index_style(_extract_index_html_style_block())
     assert main_mq == css_mq
     assert "max-height: 560px" in main_mq
@@ -603,7 +603,7 @@ def _compact_layout_mq_from_main(src: str) -> str:
         src,
         flags=re.DOTALL,
     )
-    assert match is not None, "Expected COMPACT_LAYOUT_MQ string in main.ts"
+    assert match is not None, "Expected COMPACT_LAYOUT_MQ string in layout-media.ts"
     return _normalize_media_query_clause(match.group(1))
 
 

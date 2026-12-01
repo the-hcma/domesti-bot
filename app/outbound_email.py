@@ -46,6 +46,11 @@ def automations_vacation_url(cache_path: Path | None) -> str | None:
     return _automations_tab_url(cache_path, "vacation")
 
 
+def automations_visitor_mode_url(cache_path: Path | None) -> str | None:
+    """Deep link to Automations → Visitor mode when a public base URL is configured."""
+    return _automations_tab_url(cache_path, "visitor")
+
+
 def build_outbound_message(
     *,
     from_address: str,
