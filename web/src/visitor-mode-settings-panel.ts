@@ -2,12 +2,14 @@
 //
 // Desktop: the switch and the device checklist, with Save. Phone widths: a read-only summary of the
 // devices that are protected. Visitor mode is changed on a computer only, so no toggle or checklist is
-// rendered there.
+// rendered there. The checklist is grouped by family (family ids sorted), and each family's devices are
+// sorted lexicographically by their display label.
 
 import { api, HttpError } from "./api.js";
 import { ToastVariant } from "./closed-sets.js";
 import { COMPACT_LAYOUT_MQ } from "./layout-media.js";
 import { formatDeviceDisplay } from "./rule-summary.js";
+import { FAMILY_ACTION_GROUP_LABELS } from "./rules-ui-helpers.js";
 import { setSettingsDialogStatus } from "./settings-status.js";
 import type { VisitorModeDeviceOut, VisitorModeSettingsOut } from "./types.js";
 import { showSuccessToast } from "./ui-toast.js";
@@ -19,27 +21,35 @@ export const VISITOR_MODE_PANEL_LIGHTS_HINT =
 export const VISITOR_MODE_PANEL_PHONE_NOTE =
   "Visitor mode is changed from a computer. This phone shows its current state only.";
 
-function describeCount(settings: VisitorModeSettingsOut): string {
-  const count = settings.protected_device_count;
-  const devices = count === 1 ? "1 device" : `${String(count)} devices`;
-  return settings.enabled
-    ? `Visitor mode is on. Automations will not turn off ${devices}.`
-    : `Visitor mode is off. ${devices} would be left on if you turned it on.`;
+/** One family heading plus its devices, both already sorted for display. */
+export interface VisitorModeFamilyGroup {
+  devices: VisitorModeDeviceOut[];
+  familyId: string;
+  label: string;
 }
 
-function formatError(err: unknown): string {
-  if (err instanceof HttpError) {
-    return err.detail;
+/**
+ * Group checklist rows by ``family_id`` (families and devices both ASCII-sorted by their display keys).
+ */
+export function devicesGroupedByFamily(
+  devices: readonly VisitorModeDeviceOut[],
+): VisitorModeFamilyGroup[] {
+  const byFamily = new Map<string, VisitorModeDeviceOut[]>();
+  for (const device of devices) {
+    const list = byFamily.get(device.family_id) ?? [];
+    list.push(device);
+    byFamily.set(device.family_id, list);
   }
-  return err instanceof Error ? err.message : "Unexpected error";
-}
-
-function rowText(device: VisitorModeDeviceOut): string {
-  const name = formatDeviceDisplay(device.device_id, device.label);
-  if (!device.available) {
-    return `${name} (not currently on the network)`;
-  }
-  return device.is_new ? `${name} (new)` : name;
+  return [...byFamily.keys()].sort().map((familyId) => {
+    const groupDevices = [...(byFamily.get(familyId) ?? [])].sort((left, right) =>
+      deviceSortKey(left).localeCompare(deviceSortKey(right)),
+    );
+    return {
+      devices: groupDevices,
+      familyId,
+      label: FAMILY_ACTION_GROUP_LABELS[familyId] ?? familyId,
+    };
+  });
 }
 
 /**
@@ -96,6 +106,25 @@ export async function mountVisitorModeSettingsPanel(
   };
   layout.addEventListener("change", onLayoutChange);
   await mountVariant(layout.matches);
+}
+
+function describeCount(settings: VisitorModeSettingsOut): string {
+  const count = settings.protected_device_count;
+  const devices = count === 1 ? "1 device" : `${String(count)} devices`;
+  return settings.enabled
+    ? `Visitor mode is on. Automations will not turn off ${devices}.`
+    : `Visitor mode is off. ${devices} would be left on if you turned it on.`;
+}
+
+function deviceSortKey(device: VisitorModeDeviceOut): string {
+  return `${formatDeviceDisplay(device.device_id, device.label)}\0${device.id}`;
+}
+
+function formatError(err: unknown): string {
+  if (err instanceof HttpError) {
+    return err.detail;
+  }
+  return err instanceof Error ? err.message : "Unexpected error";
 }
 
 async function mountEditable(
@@ -155,15 +184,26 @@ async function mountEditable(
     summary.textContent = describeCount(settings);
     deviceChecks = new Map();
     deviceList.replaceChildren();
-    for (const device of settings.devices) {
-      const row = document.createElement("label");
-      row.className = "settings-dialog-checkbox";
-      const cb = document.createElement("input");
-      cb.type = "checkbox";
-      cb.checked = device.selected;
-      deviceChecks.set(device.id, cb);
-      row.append(cb, document.createTextNode(rowText(device)));
-      deviceList.append(row);
+    const groups = devicesGroupedByFamily(settings.devices);
+    for (const group of groups) {
+      const section = document.createElement("div");
+      section.className = "visitor-mode-family-group";
+      section.dataset["family"] = group.familyId;
+      const heading = document.createElement("h4");
+      heading.className = "visitor-mode-family-group-title";
+      heading.textContent = group.label;
+      section.append(heading);
+      for (const device of group.devices) {
+        const row = document.createElement("label");
+        row.className = "settings-dialog-checkbox";
+        const cb = document.createElement("input");
+        cb.type = "checkbox";
+        cb.checked = device.selected;
+        deviceChecks.set(device.id, cb);
+        row.append(cb, document.createTextNode(rowText(device)));
+        section.append(row);
+      }
+      deviceList.append(section);
     }
     if (settings.devices.length === 0) {
       const empty = document.createElement("p");
@@ -245,12 +285,25 @@ async function mountReadOnly(
     summary.textContent = describeCount(settings);
     const protectedRows = settings.devices.filter((device) => device.selected);
     if (protectedRows.length > 0) {
-      const list = document.createElement("ul");
+      const list = document.createElement("div");
       list.className = "visitor-mode-device-list";
-      for (const device of protectedRows) {
-        const item = document.createElement("li");
-        item.textContent = rowText(device);
-        list.append(item);
+      for (const group of devicesGroupedByFamily(protectedRows)) {
+        const section = document.createElement("div");
+        section.className = "visitor-mode-family-group";
+        section.dataset["family"] = group.familyId;
+        const heading = document.createElement("h4");
+        heading.className = "visitor-mode-family-group-title";
+        heading.textContent = group.label;
+        section.append(heading);
+        const items = document.createElement("ul");
+        items.className = "visitor-mode-family-device-list";
+        for (const device of group.devices) {
+          const item = document.createElement("li");
+          item.textContent = rowText(device);
+          items.append(item);
+        }
+        section.append(items);
+        list.append(section);
       }
       container.append(list);
     }
@@ -263,4 +316,12 @@ async function mountReadOnly(
       ToastVariant.Error,
     );
   }
+}
+
+function rowText(device: VisitorModeDeviceOut): string {
+  const name = formatDeviceDisplay(device.device_id, device.label);
+  if (!device.available) {
+    return `${name} (not currently on the network)`;
+  }
+  return device.is_new ? `${name} (new)` : name;
 }
