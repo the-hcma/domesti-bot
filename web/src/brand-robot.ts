@@ -6,11 +6,11 @@
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
-/** Class on the ``<svg>`` while visitor mode is on; tests and CSS can tell the two icons apart. */
-export const BRAND_ROBOT_VISITORS_CLASS = "brand-mark-svg-visitors";
-
 /** Accessible label when the visitors robot stands in for About on a phone. */
 export const BRAND_ROBOT_VISITORS_ABOUT_LABEL = "Visitor mode is on — About domesti-bot";
+
+/** Class on the ``<svg>`` while visitor mode is on; tests and CSS can tell the two icons apart. */
+export const BRAND_ROBOT_VISITORS_CLASS = "brand-mark-svg-visitors";
 
 /** Accessible label for the decorative desktop robot while visitor mode is on. */
 export const BRAND_ROBOT_VISITORS_STATUS_LABEL = "Visitor mode is on";
