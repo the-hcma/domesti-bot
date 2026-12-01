@@ -6,7 +6,8 @@
 
 import { api, HttpError, isBackendTransportFailure } from "./api.js";
 import {
-  BRAND_ROBOT_VISITORS_LABEL,
+  BRAND_ROBOT_VISITORS_ABOUT_LABEL,
+  BRAND_ROBOT_VISITORS_STATUS_LABEL,
   createBrandRobotSvg,
 } from "./brand-robot.js";
 import { DEVICE_UNRESPONSIVE_ON_LAN, formatDeviceIdentityTooltip } from "./device-identity-tooltip.js";
@@ -1363,7 +1364,7 @@ function createBrandMark(meta: MetaOut | null, visitorModeOn = false): HTMLEleme
     iconBtn.setAttribute(
       "aria-label",
       visitorModeOn
-        ? BRAND_ROBOT_VISITORS_LABEL
+        ? BRAND_ROBOT_VISITORS_ABOUT_LABEL
         : "About domesti-bot — show product information",
     );
     iconBtn.append(svg);
@@ -1374,7 +1375,14 @@ function createBrandMark(meta: MetaOut | null, visitorModeOn = false): HTMLEleme
   } else {
     const mascot = document.createElement("span");
     mascot.className = "brand-mark-mascot";
-    mascot.setAttribute("aria-hidden", "true");
+    // The plain robot is decoration; the visitors robot is the only dashboard cue that the mode is on,
+    // so it must be named for assistive tech (☰ → About still owns the product info).
+    if (visitorModeOn) {
+      mascot.setAttribute("role", "img");
+      mascot.setAttribute("aria-label", BRAND_ROBOT_VISITORS_STATUS_LABEL);
+    } else {
+      mascot.setAttribute("aria-hidden", "true");
+    }
     mascot.append(svg);
     wrap.append(mascot);
   }

@@ -811,5 +811,7 @@ def test_visitor_mode_swaps_robot_without_banner_or_header_toggle(
         assert (visitors_box["width"], visitors_box["height"]) == (plain_box["width"], plain_box["height"])
         assert page.locator(".visitor-mode-banner").count() == 0
         assert page.locator(".visitor-mode-toggle").count() == 0
+        assert page.locator(".brand-mark-mascot[role='img']").get_attribute("aria-label") == "Visitor mode is on"
+
     finally:
         context.close()
