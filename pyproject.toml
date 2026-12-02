@@ -51,7 +51,7 @@ dependencies = [
     "asyncclick==8.4.2.1",
     "certifi>=2026.11.20",
     "cffi>=2.1.1",
-    "charset-normalizer>=3.5.2",
+    "charset-normalizer>=3.5.3",
     "click>=8.5.1",
     "croniter>=7.0.0",
     "cryptography>=50.0.2",
