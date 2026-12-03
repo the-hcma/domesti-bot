@@ -48,7 +48,7 @@ The block below is a **template, not a script to paste**: every `<…>` is a pla
 # gh stack submit --auto --open --remote origin
 ```
 
-`--open` marks every layer's PR ready for review, not only this one. With several layers, use it only when every layer has passed its quality gates; otherwise drop `--open` so the unfinished layers stay drafts. The same holds for a push that repairs CI or answers review: while another layer is unfinished, push the bare command without `--open`, so the repair does not mark that layer ready. That PR then stays a draft, so run its CI check as `"${rh}/scripts/dev/post-pr-submission-checks" --pr <n> --allow-draft` (without the flag it stops at `PR is draft` before it waits for CI), and once this layer has passed its quality gates, mark only that PR ready with `gh pr ready <n>`.
+`--open` marks every layer's PR ready for review, not only this one. With several layers, use it only when every layer has passed its quality gates; otherwise drop `--open` so the unfinished layers stay drafts. The same holds for a push that repairs CI or answers review: while another layer is unfinished, push the bare command without `--open`, so the repair does not mark that layer ready. While that PR is a draft (a layer that was already ready stays ready when pushed without `--open`; run `gh pr ready <n> --undo` first when the repair must stay a draft), run its CI check as `"${rh}/scripts/dev/post-pr-submission-checks" --pr <n> --allow-draft` (without the flag it stops at `PR is draft` before it waits for CI), and once the layer has passed its quality gates, mark only that PR ready with `gh pr ready <n>`.
 
 Wait for CI:
 
@@ -123,7 +123,7 @@ When `loop` exits **3**, triage each unaddressed agent thread:
 
 **Never** resolve via raw GraphQL/API without an on-thread human reply first.
 
-Then push fixes, re-run `"${rh}/scripts/dev/post-pr-submission-checks" --pr <n>`, and start the next loop iteration.
+Then push fixes (while another layer is unfinished, push the bare command without `--open` as above; a push that leaves the PR a draft runs its check as `"${rh}/scripts/dev/post-pr-submission-checks" --pr <n> --allow-draft`, otherwise without the flag), re-run the check, and start the next loop iteration.
 
 When `check` reports `complete_ready: true`:
 
