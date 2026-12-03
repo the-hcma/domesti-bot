@@ -48,7 +48,7 @@ The block below is a **template, not a script to paste**: every `<…>` is a pla
 # gh stack submit --auto --open --remote origin
 ```
 
-`--open` marks every layer's PR ready for review, not only this one. With several layers, use it only when every layer has passed its quality gates; otherwise drop `--open` so the unfinished layers stay drafts.
+`--open` marks every layer's PR ready for review, not only this one. With several layers, use it only when every layer has passed its quality gates; otherwise drop `--open` so the unfinished layers stay drafts. The same holds for a push that repairs CI or answers review: while another layer is unfinished, push the bare command without `--open`, so the repair does not mark that layer ready.
 
 Wait for CI:
 
