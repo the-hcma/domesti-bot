@@ -41,7 +41,7 @@ It picks the right command for the repository's merge setup: `gh stack merge --y
 
 Do **not** add the `merge-it` label: it is ignored, and the org no longer uses the Graphite merge queue.
 
-Dependabot PRs are not auto-merged: dep-updater or the owner lands them.
+Dependabot PRs are not auto-merged: dep-updater usually lands the equivalent bump itself, which does not merge the Dependabot PR, so the owner merges or closes a Dependabot PR that is still open.
 
 ### Disable Graphite merge queue
 
