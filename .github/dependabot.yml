@@ -1,8 +1,8 @@
 version: 2
 
 # Weekly Monday sweeps across every ecosystem we actually ship, grouped where the noise is
-# worst, all labeled ``dependencies`` so the existing
-# ``dependabot-auto-merge.yml`` workflow can pick them up. The
+# worst, all labeled ``dependencies``. Dependabot only opens the PRs; dep-updater or the owner
+# lands them (there is no auto-merge workflow). The
 # ``pip`` ecosystem here covers everything declared in the root
 # ``pyproject.toml``; uv re-resolves the lock file on PR via the
 # ``uv sync`` step inside CI, so we don't need a separate ``uv``
