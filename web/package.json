@@ -12,7 +12,7 @@
     "test": "esbuild src/api-keys.ts src/format-timestamp.ts src/presence-notices.ts src/rule-summary.ts src/settings-secret-field.ts src/visitor-mode-settings-panel.ts --bundle --format=esm --outdir=.test-build --out-extension:.js=.mjs --log-level=warning && node --test test/*.test.mjs"
   },
   "devDependencies": {
-    "@types/leaflet": "1.9.22",
+    "@types/leaflet": "1.9.23",
     "esbuild": "0.28.2",
     "sharp": "0.35.5",
     "typescript": "7.0.2"
