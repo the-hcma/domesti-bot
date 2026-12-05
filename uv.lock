@@ -816,7 +816,7 @@ requires-dist = [
     { name = "pyright", specifier = ">=1.1.414" },
     { name = "python-kasa", specifier = ">=0.12.0" },
     { name = "requests", specifier = ">=2.34.2" },
-    { name = "soco", specifier = ">=0.32.4" },
+    { name = "soco", specifier = ">=0.32.5" },
     { name = "sqlalchemy", specifier = ">=2.1.9" },
     { name = "starlette", specifier = ">=1.10.0" },
     { name = "typer", specifier = ">=0.29.2" },
@@ -2218,7 +2218,7 @@ wheels = [
 
 [[package]]
 name = "soco"
-version = "0.32.4"
+version = "0.32.5"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "appdirs" },
@@ -2227,9 +2227,9 @@ dependencies = [
     { name = "requests" },
     { name = "xmltodict" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/a5/29/0569ada45c56df14e8c6ab181cf35d0a3a00dfe0ce6dac2a9332748132cc/soco-0.32.4.tar.gz", hash = "sha256:9d5104cebb34f8431b50d17ccc3c1776563789f4a42fcb71a9ca36c70941c324", size = 779821, upload-time = "2026-11-21T17:04:44.257Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/93/77/21c991844a97a8e37dd79d535841443844e9af09d29e4186ddd6f023fab5/soco-0.32.5.tar.gz", hash = "sha256:acc2ab3e558b43d7db15a9de41d8d86153f662d1507b2f18e9f23c4e99db96ec", size = 780172, upload-time = "2026-11-25T08:59:12.298Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/3a/0e/dbc7baf27037ab9337b916c3caabea40423b37e97f3d84e175642491b381/soco-0.32.4-py3-none-any.whl", hash = "sha256:22635c3e14ec9a10bc612a5d63ff8bce01a4cf29520fdb7504f5d96583b4716f", size = 174827, upload-time = "2026-11-21T17:04:42.251Z" },
+    { url = "https://files.pythonhosted.org/packages/19/7c/024d336ab9f35d9946d4cf6a925b4e2ae294c2f0590f63117edda99b4cb8/soco-0.32.5-py3-none-any.whl", hash = "sha256:e935f248c96af6558c03863a15804ae390e5764d6b22fed96d6dd7cddbf71f1d", size = 175081, upload-time = "2026-11-25T08:59:10.811Z" },
 ]
 
 [[package]]
