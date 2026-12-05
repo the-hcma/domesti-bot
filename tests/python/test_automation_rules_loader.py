@@ -7,6 +7,13 @@ from pathlib import Path
 
 import pytest
 
+from app.api.schemas import (
+    AfterLocalTimeCondition,
+    AllConditionsCondition,
+    AnyConditionsCondition,
+    BeforeLocalTimeCondition,
+    DaysOfWeekCondition,
+)
 from app.automation_rules_loader import (
     AutomationRulesLoadError,
     automation_rules_json_path,
@@ -92,13 +99,25 @@ def test_load_example_bundle_from_repo(tmp_path: Path, monkeypatch: pytest.Monke
     daytime_arrival = next(rule for rule in bundle.rules if rule.id == "daytime-arrival-basement-lights")
     assert daytime_arrival.enabled is False
     assert daytime_arrival.triggers == ["edge_true"]
-    assert daytime_arrival.conditions.all[0].type == "any"
-    day_gates = daytime_arrival.conditions.all[0].conditions
-    assert [child.type for child in day_gates] == ["all", "all"]
-    assert [gate.conditions[0].days for gate in day_gates] == [[1, 2, 3, 4, 5], [0, 6]]
-    assert [gate.conditions[1].time_hhmm for gate in day_gates] == ["08:30", "08:55"]
-    assert daytime_arrival.conditions.all[1].type == "before_local_time"
-    assert daytime_arrival.conditions.all[1].time_hhmm == "19:00"
+    day_window = daytime_arrival.conditions.all[0]
+    assert isinstance(day_window, AnyConditionsCondition)
+    assert [child.type for child in day_window.conditions] == ["all", "all"]
+    weekday_gate, weekend_gate = day_window.conditions
+    assert isinstance(weekday_gate, AllConditionsCondition)
+    assert isinstance(weekend_gate, AllConditionsCondition)
+    weekday_days, weekday_after = weekday_gate.conditions
+    weekend_days, weekend_after = weekend_gate.conditions
+    assert isinstance(weekday_days, DaysOfWeekCondition)
+    assert isinstance(weekend_days, DaysOfWeekCondition)
+    assert isinstance(weekday_after, AfterLocalTimeCondition)
+    assert isinstance(weekend_after, AfterLocalTimeCondition)
+    assert weekday_days.days == [1, 2, 3, 4, 5]
+    assert weekend_days.days == [0, 6]
+    assert weekday_after.time_hhmm == "08:30"
+    assert weekend_after.time_hhmm == "08:55"
+    before_end = daytime_arrival.conditions.all[1]
+    assert isinstance(before_end, BeforeLocalTimeCondition)
+    assert before_end.time_hhmm == "19:00"
     assert automation_rules_source() == "operator"
 
 
