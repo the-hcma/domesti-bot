@@ -7,6 +7,13 @@ from pathlib import Path
 
 import pytest
 
+from app.api.schemas import (
+    AfterLocalTimeCondition,
+    AllConditionsCondition,
+    AnyConditionsCondition,
+    BeforeLocalTimeCondition,
+    DaysOfWeekCondition,
+)
 from app.automation_rules_loader import (
     AutomationRulesLoadError,
     automation_rules_json_path,
@@ -24,7 +31,7 @@ def test_load_example_bundle_from_repo(tmp_path: Path, monkeypatch: pytest.Monke
     monkeypatch.setenv("DOMESTI_AUTOMATION_RULES_FILE", str(example))
     bundle = load_automation_rules_bundle()
     assert bundle.version == 1
-    assert len(bundle.rules) == 20
+    assert len(bundle.rules) == 23
     assert bundle.rules[0].id == "evening-arrival-home-lights"
     lights_off = next(rule for rule in bundle.rules if rule.id == "evening-lights-off-both-home")
     assert lights_off.triggers == ["edge_true"]
@@ -82,6 +89,35 @@ def test_load_example_bundle_from_repo(tmp_path: Path, monkeypatch: pytest.Monke
         "local_time_window",
     ]
     assert [action.action for action in stairs.device_actions] == ["turn_on", "turn_on"]
+    weekday_morning = next(rule for rule in bundle.rules if rule.id == "weekday-morning-basement-lights")
+    assert weekday_morning.enabled is False
+    assert weekday_morning.triggers == ["scheduled"]
+    assert weekday_morning.schedule_cron == "30 8 * * 1-5"
+    weekend_morning = next(rule for rule in bundle.rules if rule.id == "weekend-morning-basement-lights")
+    assert weekend_morning.enabled is False
+    assert weekend_morning.schedule_cron == "55 8 * * 0,6"
+    daytime_arrival = next(rule for rule in bundle.rules if rule.id == "daytime-arrival-basement-lights")
+    assert daytime_arrival.enabled is False
+    assert daytime_arrival.triggers == ["edge_true"]
+    day_window = daytime_arrival.conditions.all[0]
+    assert isinstance(day_window, AnyConditionsCondition)
+    assert [child.type for child in day_window.conditions] == ["all", "all"]
+    weekday_gate, weekend_gate = day_window.conditions
+    assert isinstance(weekday_gate, AllConditionsCondition)
+    assert isinstance(weekend_gate, AllConditionsCondition)
+    weekday_days, weekday_after = weekday_gate.conditions
+    weekend_days, weekend_after = weekend_gate.conditions
+    assert isinstance(weekday_days, DaysOfWeekCondition)
+    assert isinstance(weekend_days, DaysOfWeekCondition)
+    assert isinstance(weekday_after, AfterLocalTimeCondition)
+    assert isinstance(weekend_after, AfterLocalTimeCondition)
+    assert weekday_days.days == [1, 2, 3, 4, 5]
+    assert weekend_days.days == [0, 6]
+    assert weekday_after.time_hhmm == "08:30"
+    assert weekend_after.time_hhmm == "08:55"
+    before_end = daytime_arrival.conditions.all[1]
+    assert isinstance(before_end, BeforeLocalTimeCondition)
+    assert before_end.time_hhmm == "19:00"
     assert automation_rules_source() == "operator"
 
 
@@ -98,6 +134,7 @@ def test_list_automation_rules_returns_all_rules(
         "basement-stairs-companions",
         "daylight-dark-house-lights-on",
         "daylight-master-bedroom-fan-on-alert",
+        "daytime-arrival-basement-lights",
         "evening-arrival-home-lights",
         "evening-interior-lights-on-anyone-home",
         "evening-lights-off-both-home",
@@ -113,6 +150,8 @@ def test_list_automation_rules_returns_all_rules(
         "morning-master-bedroom-fan-off",
         "office-ep1-hot-alert",
         "office-ep1-occupied-alert",
+        "weekday-morning-basement-lights",
+        "weekend-morning-basement-lights",
     }
 
 

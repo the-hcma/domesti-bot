@@ -65,6 +65,8 @@ Rules fire on location ingest as follows:
 | `evening-arrival-home-lights` | Henrique **or** Kristen enters `house` after sunset → three Kasa `turn_on` + email |
 | `evening-lights-off-both-home` | Dark + either arrives (edge): schedule `turn_off` 10 min later (example / operator) |
 | `evening-interior-lights-on-anyone-home` | Scheduled + **once per day**: anyone home after sunset → interior lamps `turn_on` (example) |
+| `weekday-morning-basement-lights` / `weekend-morning-basement-lights` | Scheduled 8:30 weekdays / 8:55 weekends: anyone home → basement lights `turn_on` (example, disabled) |
+| `daytime-arrival-basement-lights` | Arrival edge after those same morning clocks until 7:00 PM → basement lights `turn_on` (example, disabled; closes the empty-house gap before a fixed 9:00 AM start) |
 | `away-pause-media` | Scheduled every 10 min: both outside `house`, any listed Sonos speaker or Vizio TV on → `pause` / `turn_off` + email (example) |
 | `hdhomerun-nightly-power-cycle` | Scheduled 4am (example, **disabled**): Kasa `turn_off` then `turn_on` with `delay_s=60` |
 | `kristen-west-point-arrive` | Kristen enters `west-point` → email only |

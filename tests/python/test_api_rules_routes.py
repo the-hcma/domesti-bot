@@ -80,6 +80,7 @@ def test_get_rules_from_file_bundle(monkeypatch: pytest.MonkeyPatch) -> None:
         "basement-stairs-companions",
         "daylight-dark-house-lights-on",
         "daylight-master-bedroom-fan-on-alert",
+        "daytime-arrival-basement-lights",
         "evening-arrival-home-lights",
         "evening-interior-lights-on-anyone-home",
         "evening-lights-off-both-home",
@@ -95,6 +96,8 @@ def test_get_rules_from_file_bundle(monkeypatch: pytest.MonkeyPatch) -> None:
         "morning-master-bedroom-fan-off",
         "office-ep1-hot-alert",
         "office-ep1-occupied-alert",
+        "weekday-morning-basement-lights",
+        "weekend-morning-basement-lights",
     }
     assert ids == expected_ids
 
