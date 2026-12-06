@@ -76,15 +76,6 @@ jobs:
           fi
 
 
-          # CodeRabbit appends review summaries to the PR description (pull_request
-          # edited). We want its review comments only, not a second full CI run.
-          if [[ "${{ github.event_name }}" == "pull_request" ]] \
-              && [[ "${{ github.event.action }}" == "edited" ]] \
-              && [[ "${{ github.event.sender.login }}" == "coderabbitai[bot]" ]]; then
-            echo "skip=true" >> "$GITHUB_OUTPUT"
-            echo "Pull request CI skipped: CodeRabbit description edit (review metadata only)"
-            exit 0
-          fi
           # Skip push CI when an open PR already covers this branch.
           # GitHub always delivers pull_request synchronize for PR-head pushes;
           # the push trigger is only for restacks without an open PR.
