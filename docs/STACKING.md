@@ -109,7 +109,6 @@ Repair classic protection / related wiring with `~/work/ai/repository-helpers/sc
 
 - CI **runs** on `merge_group` (required status checks for GitHub’s merge queue) and **ignores pushes** to `gh-readonly-queue/**` so those temporary branches do not double-trigger via the `push` event.
 - Guard skips only PRs that are already merged — do **not** skip `merge_group` / `gh-readonly-queue/*` in Guard or required checks never pass in queue.
-- `merged-pr-closer.yml` still closes child PRs left open after a stack lands.
 
 ---
 

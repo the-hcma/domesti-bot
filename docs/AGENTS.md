@@ -664,7 +664,6 @@ CI lives in `.github/workflows/`:
 - **`cve-check.yml`** — `pip-audit --strict` daily at 08:00 UTC against the synced uv environment.
 - **`cleanup-branch-on-merge.yml`** — deletes the head branch when a PR is merged.
 - **`cleanup-merged-branches.yml`** — daily sweep for stragglers (merged or closed >30 days).
-- **`merged-pr-closer.yml`** — closes open PRs whose changes have already landed on `main` (handles leftover stack / MQ edge cases).
 
 Dependabot itself is configured in **`.github/dependabot.yml`**: weekly Monday sweeps across `pip` (root `pyproject.toml`), `npm` (`/web`), and `github-actions` (`/`), all labeled `dependencies`. Dependabot only opens the PRs: dep-updater usually lands the equivalent bump first, which does not merge the Dependabot PR. `merged-pr-closer.yml` closes a Dependabot PR only when GitHub reports it merged or its head is strictly behind `main`; a diverged Dependabot PR stays open for the owner to merge or close. Patch + minor bumps are grouped into a handful of named buckets (`fastapi-stack`, `pytest-stack`, `typescript`, `esbuild`) to keep the PR count down; major bumps continue to land as individual PRs for review. Version-update PRs use a **10-day cooldown** (`cooldown: default-days: 10`); **security updates are not cooldown-gated**.
 
