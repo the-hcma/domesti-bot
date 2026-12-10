@@ -154,7 +154,7 @@ known-first-party = ["app", "config"]
 
 [dependency-groups]
 dev = [
-    "httpx2>=2.16.2",
+    "httpx2>=2.17.0",
     "icecream>=2.3.0",
     "playwright>=1.65.2",
     "pyright>=1.1.414",
