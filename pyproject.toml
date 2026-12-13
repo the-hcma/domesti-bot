@@ -55,12 +55,12 @@ dependencies = [
     "click>=8.5.1",
     "croniter>=7.0.0",
     "cryptography>=50.0.2",
-    "fastapi>=0.165.0",
+    "fastapi>=0.165.1",
     "gotailwind[cli]",
     "greenlet>=3.5.6",
     "httptools>=0.9.0",
     "httpx>=0.29.0",
-    "idna>=3.20",
+    "idna>=3.21",
     "lxml>=6.2.1",
     "mashumaro>=3.23",
     "playwright>=1.65.3",
@@ -79,7 +79,7 @@ dependencies = [
     "tzdata>=2026.6",
     "uvicorn[standard]>=0.55.0",
     "watchfiles>=1.3.0",
-    "wcwidth>=0.9.5",
+    "wcwidth>=0.9.6",
     "websockets>=17.4",
     "yarl>=1.25.1",
     "zeroconf>=0.154.0",
@@ -154,7 +154,7 @@ known-first-party = ["app", "config"]
 
 [dependency-groups]
 dev = [
-    "httpx2>=2.17.0",
+    "httpx2>=2.17.1",
     "icecream>=2.3.0",
     "playwright>=1.65.3",
     "pyright>=1.1.414",
