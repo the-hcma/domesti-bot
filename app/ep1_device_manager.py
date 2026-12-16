@@ -360,6 +360,8 @@ class Ep1DeviceManager(DeviceManager[Ep1Device]):
         # briefly empty during a rediscover and "not in the roster" alone would end every watcher.
         self._forgotten: set[str] = set()
         self._sweep_error: str | None = None
+        # The roster before a rediscover, which stands in for the discovery cache when that is disabled.
+        self._previous_rows: list[tuple[str, int, str | None, str | None]] = []
         self._presence = presence_store if presence_store is not None else device_presence_store
         self._clients: list[APIClient] = []
         self._fetched = False
@@ -411,6 +413,8 @@ class Ep1DeviceManager(DeviceManager[Ep1Device]):
             else []
         )
         targets, used_cache_only = await self._resolve_targets()
+        if self._sweep_error is not None and self._discovery_cache_path is None:
+            cached_rows = self._previous_rows
         if not targets:
             self._fetched = True
             if self._force_discovery:
@@ -470,10 +474,10 @@ class Ep1DeviceManager(DeviceManager[Ep1Device]):
                 self._discovery_cache_path,
                 [(device.host, device.port, device.mac_address, device.display_name) for device in self.devices],
             )
-        if connected_any:
-            self._last_discovery_source = "cache" if used_cache_only else "discovery"
-        elif self._devices:
-            self._last_discovery_source = "cache" if used_cache_only else "discovery"
+        # A search that could not run is not a LAN discovery, whatever targets were then used.
+        source = "cache" if used_cache_only or self._sweep_error is not None else "discovery"
+        if connected_any or self._devices:
+            self._last_discovery_source = source
         else:
             self._last_discovery_source = None
 
@@ -523,6 +527,9 @@ class Ep1DeviceManager(DeviceManager[Ep1Device]):
         previous_fetched = self._fetched
         previous_source = self._last_discovery_source
         await self.disconnect()
+        self._previous_rows = [
+            (device.host, device.port, device.mac_address, device.display_name) for device in previous_devices.values()
+        ]
         self._devices.clear()
         self._fetched = False
         previous = self._force_discovery
@@ -1057,6 +1064,8 @@ class Ep1DeviceManager(DeviceManager[Ep1Device]):
             cached = self._cache_targets()
             if cached:
                 return cached, False
+            if self._sweep_error is not None and self._discovery_cache_path is None:
+                return [(host, port) for host, port, _mac, _name in self._previous_rows], False
             return [], False
 
         base = self._initial_targets()

@@ -529,9 +529,11 @@ async def test_rediscover_uses_hosts_override_and_cache_fallback(tmp_path: Path)
 
 
 @pytest.mark.asyncio
-async def test_rediscover_reconnects_cached_sensors_when_the_mdns_port_is_in_use(tmp_path: Path) -> None:
-    cache = tmp_path / "cache.sqlite"
-    upsert_ep1_device(cache, host="192.0.2.99", port=6053, mac="aa:bb:cc:dd:ee:01", friendly_name="Cached")
+@pytest.mark.parametrize("cached", [True, False])
+async def test_rediscover_reconnects_known_sensors_when_the_mdns_port_is_in_use(tmp_path: Path, cached: bool) -> None:
+    cache = tmp_path / "cache.sqlite" if cached else None
+    if cache is not None:
+        upsert_ep1_device(cache, host="192.0.2.99", port=6053, mac="aa:bb:cc:dd:ee:01", friendly_name="Cached")
     info = MagicMock()
     info.mac_address = "AA:BB:CC:DD:EE:01"
     info.friendly_name = "Cached"
@@ -544,13 +546,13 @@ async def test_rediscover_reconnects_cached_sensors_when_the_mdns_port_is_in_use
         return_value=([BinarySensorInfo(object_id="occupancy", key=1, name="Occupancy")], [])
     )
     client.subscribe_states = MagicMock(side_effect=lambda on_state: on_state(BinarySensorState(key=1, state=False)))
-    port_busy = True
+    port_busy = False
 
     async def _mdns(*, timeout: float) -> list[tuple[str, int]]:
         del timeout
         if port_busy:
             raise OSError(errno.EADDRINUSE, "Address already in use")
-        raise Ep1DiscoveryError("none")
+        return [("192.0.2.99", 6053)]
 
     mgr = Ep1DeviceManager(
         configured_hosts=[],
@@ -563,9 +565,11 @@ async def test_rediscover_reconnects_cached_sensors_when_the_mdns_port_is_in_use
     await mgr.fetch()
     assert mgr.sweep_error is None
 
+    port_busy = True
     await mgr.rediscover()
 
     assert [(d.host, d.unresponsive) for d in mgr.devices] == [("192.0.2.99", False)]
+    assert mgr.last_discovery_source == "cache"
     assert mgr.sweep_error is not None
     assert "UDP port 5353" in mgr.sweep_error
 

@@ -216,9 +216,7 @@ async def refresh_all_device_discovery(
             flat_new.extend(new_devices)
         mgr = _manager_for_slug(state, slug)
         # The family reconnected, but may not have been able to search for new devices.
-        sweep_error = getattr(mgr, "sweep_error", None)
-        if not isinstance(sweep_error, str):
-            sweep_error = None
+        sweep_error = bundle["sweep_error"]
         family_results.append(
             DiscoveryFamilyResult(
                 device_count=len(after_devices),
@@ -327,6 +325,8 @@ async def _rediscover_family(state: DeviceManagersState, slug: str) -> dict[str,
         }
     try:
         await mgr.rediscover()
+        # Read now: an overlapping refresh can reset it while this one waits on other families.
+        sweep_error = getattr(mgr, "sweep_error", None)
         if slug == "gotailwind" and state.cache_path is not None:
             host = getattr(mgr, "host", None)
             if host:
@@ -337,6 +337,7 @@ async def _rediscover_family(state: DeviceManagersState, slug: str) -> dict[str,
             "detail": "",
             "exc": None,
             "ok": True,
+            "sweep_error": sweep_error if isinstance(sweep_error, str) else None,
         }
     except Exception as ex:
         return {

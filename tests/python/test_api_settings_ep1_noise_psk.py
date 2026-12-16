@@ -15,7 +15,9 @@ from fastapi.testclient import TestClient
 
 from app import device_discovery_store
 from app.api.app import create_app
+from app.api.settings_routes import _reload_ep1_manager
 from app.db.secrets import load_ep1_noise_psk_from_db, save_ep1_noise_psk_to_db
+from app.domesti_bot_cli import DeviceManagersState
 from app.ep1_credentials import resolve_ep1_noise_psk
 
 _PSK = "-".join(["SENTINEL", "ep1", "noise", "psk"])
@@ -221,3 +223,28 @@ def test_put_without_a_secrets_key_is_unavailable(monkeypatch: pytest.MonkeyPatc
     response = client.put("/v1/settings/ep1-noise-psk", json={"noise_psk": _PSK})
     assert response.status_code == HTTPStatus.SERVICE_UNAVAILABLE
     assert _PSK not in response.text
+
+
+@pytest.mark.asyncio
+async def test_reload_reports_incomplete_when_the_search_failed_and_no_sensor_loaded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    mgr = MagicMock(devices=[], sweep_error="Could not search the LAN for new sensors: port in use.")
+    mgr.fetch = AsyncMock()
+    state = DeviceManagersState(
+        kasa_mgr=MagicMock(),
+        sonos_mgr=None,
+        tailwind_mgr=None,
+        androidtv_mgr=None,
+        ep1_mgr=None,
+        vizio_mgr=None,
+        cache_path=None,
+        args=argparse.Namespace(),
+    )
+    monkeypatch.setattr("app.server_runtime.runtime.device_state", state)
+    monkeypatch.setattr("app.server_runtime.runtime.restart_device_state_watchers", AsyncMock())
+
+    with patch("app.api.settings_routes.Ep1DeviceManager", return_value=mgr):
+        assert await _reload_ep1_manager() is False
+        mgr.sweep_error = None
+        assert await _reload_ep1_manager() is True
