@@ -15,12 +15,14 @@ pattern in ``test_api_landing.py``).
 from __future__ import annotations
 
 import argparse
+import logging
 import os
 from http import HTTPStatus
 from pathlib import Path
 from typing import Any, cast
 from unittest.mock import MagicMock, PropertyMock, patch
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -233,6 +235,36 @@ def test_build_ui_state_emits_only_kasa_family_when_tailwind_manager_absent() ->
             exclude_from_global=False,
         )
     ]
+
+
+def test_build_ui_state_isolates_kasa_device_whose_model_read_fails(caplog: pytest.LogCaptureFixture) -> None:
+    mgr = _fake_kasa_mgr([("aa:bb:cc:dd:ee:01", "Broken", True), ("aa:bb:cc:dd:ee:02", "Desk", True)])
+    broken = cast(Any, mgr.switches[0])
+    model = PropertyMock(side_effect=TypeError("'SmartErrorCode' object is not subscriptable"))
+    type(broken._kDevice).model = model
+
+    with caplog.at_level(logging.WARNING, logger="app.api.ui_state"):
+        first = build_ui_state(_state(kasa_mgr=mgr), cache_path=None)
+        second = build_ui_state(_state(kasa_mgr=mgr), cache_path=None)
+
+    for out in (first, second):
+        by_label = {device.label: device for device in out.families[0].devices}
+        assert by_label["Broken"].unresponsive is True
+        assert by_label["Broken"].state == "unknown"
+        assert by_label["Desk"].unresponsive is False
+        assert by_label["Desk"].state == "on"
+    warnings = [r for r in caplog.records if "cannot read device info" in r.getMessage()]
+    assert len(warnings) == 1
+    assert "Broken (aa:bb:cc:dd:ee:01)" in warnings[0].getMessage()
+
+    model.side_effect = None
+    model.return_value = "P100"
+    recovered = build_ui_state(_state(kasa_mgr=mgr), cache_path=None)
+
+    device = next(d for d in recovered.families[0].devices if d.label == "Broken")
+    assert device.unresponsive is False
+    assert device.state == "on"
+    assert "model: P100" in device.identity_details
 
 
 def test_build_ui_state_marks_unresponsive_kasa_unknown() -> None:

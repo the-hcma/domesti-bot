@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Iterable
+from dataclasses import dataclass
 from pathlib import Path
 
 from app import device_discovery_store
@@ -61,6 +62,9 @@ from app.vizio_device_manager import VizioDeviceManager, VizioTvDevice
 
 _LOGGER = logging.getLogger(__name__)
 
+# MAC addresses of Kasa devices whose model read is failing, so each outage is logged once, not on every poll.
+_UNREADABLE_KASA_MODEL_IDS: set[str] = set()
+
 # Server-owned UI metadata per family. Order in this list is the rendering
 # order on the page (top → bottom rows of tiles); documented on ``UIStateOut``.
 _FAMILIES: tuple[tuple[str, str, str], ...] = (
@@ -70,6 +74,14 @@ _FAMILIES: tuple[tuple[str, str, str], ...] = (
     ("vizio", "Vizio TVs", "#F97316"),
     ("tailwind", "Garage doors", "#10B981"),
 )
+
+
+@dataclass(frozen=True, slots=True)
+class _KasaModelReading:
+    """A Kasa device's hardware model, and whether python-kasa failed to read it."""
+
+    model: str | None
+    failed: bool = False
 
 
 async def _bulk_close_tailwind_apply_impl(
@@ -252,9 +264,8 @@ def _hidden_on_mobile_keys(rows: Iterable[tuple[str, str, bool, bool]], backend:
     return {key for be, key, _exclude, hide in rows if be == backend and hide}
 
 
-def _identity_details_kasa(kd: KasaDevice) -> list[str]:
+def _identity_details_kasa(kd: KasaDevice, model: str | None) -> list[str]:
     details: list[str] = []
-    model = _kasa_hardware_model(kd)
     if model:
         details.append(f"model: {model}")
     preferred = getattr(kd, "preferred_label", None) or ""
@@ -299,14 +310,6 @@ def _identity_details_vizio(tv: VizioTvDevice) -> list[str]:
 
 def _optional_host(value: object | None) -> str | None:
     text = str(value).strip() if value is not None else ""
-    return text or None
-
-
-def _kasa_hardware_model(kd: KasaDevice) -> str | None:
-    raw = getattr(getattr(kd, "_kDevice", None), "model", None)
-    if not isinstance(raw, str):
-        return None
-    text = raw.strip()
     return text or None
 
 
@@ -376,6 +379,37 @@ def _identity_details_ep1(device: Ep1Device) -> list[str] | None:
     return details or None
 
 
+def _kasa_device_out(
+    kd: KasaDevice,
+    *,
+    excluded: set[str],
+    hidden_on_mobile: set[str],
+) -> UIDeviceOut:
+    """Build one Kasa tile; a device python-kasa cannot read is shown as unresponsive."""
+
+    key = (kd.identifier or "").strip()
+    reading = _read_kasa_model(kd)
+    return UIDeviceOut(
+        id=key,
+        family_id="kasa",
+        label=kd.preferred_label,
+        kind="switch",
+        state="unknown" if reading.failed else _ui_state(_switch_state(kd.is_on), kd),
+        unresponsive=reading.failed or _device_unresponsive(kd),
+        compact_icon=_compact_icon_for_device(
+            family_id="kasa",
+            label=kd.preferred_label,
+            kind="switch",
+            kasa_model=reading.model,
+        ),
+        mac_address=kd.mac_address,
+        host=_optional_host(getattr(kd, "host", None)),
+        identity_details=_identity_details_kasa(kd, reading.model),
+        exclude_from_global=key in excluded,
+        hide_on_mobile=key in hidden_on_mobile,
+    )
+
+
 def _kasa_devices(
     mgr: KasaDeviceManager,
     excluded: set[str],
@@ -400,27 +434,7 @@ def _kasa_devices(
         key = (kd.identifier or "").strip()
         if not key:
             continue
-        out.append(
-            UIDeviceOut(
-                id=key,
-                family_id="kasa",
-                label=kd.preferred_label,
-                kind="switch",
-                state=_ui_state(_switch_state(kd.is_on), kd),
-                unresponsive=_device_unresponsive(kd),
-                compact_icon=_compact_icon_for_device(
-                    family_id="kasa",
-                    label=kd.preferred_label,
-                    kind="switch",
-                    kasa_model=_kasa_hardware_model(kd),
-                ),
-                mac_address=kd.mac_address,
-                host=_optional_host(getattr(kd, "host", None)),
-                identity_details=_identity_details_kasa(kd),
-                exclude_from_global=key in excluded,
-                hide_on_mobile=key in hidden_on_mobile,
-            )
-        )
+        out.append(_kasa_device_out(kd, excluded=excluded, hidden_on_mobile=hidden_on_mobile))
     out.sort(key=lambda d: (d.label.lower(), d.id))
     return out
 
@@ -441,6 +455,30 @@ def _presence_notice_out(notice: DevicePresenceNotice) -> UIPresenceNoticeOut:
         notice_id=notice.notice_id,
         recorded_at=notice.recorded_at,
     )
+
+
+def _read_kasa_model(kd: KasaDevice) -> _KasaModelReading:
+    """Read the hardware model without letting one broken device fail the whole UI state.
+
+    python-kasa's ``model`` raises (``TypeError`` for a ``SmartErrorCode``) when the
+    device answered its last update with an error instead of its device info.
+    """
+
+    key = kd.identifier
+    try:
+        raw = getattr(getattr(kd, "_kDevice", None), "model", None)
+    except Exception:
+        if key not in _UNREADABLE_KASA_MODEL_IDS:
+            _UNREADABLE_KASA_MODEL_IDS.add(key)
+            _LOGGER.warning(
+                "Kasa: cannot read device info for %s; showing it as unresponsive",
+                format_device_display(key, kd.preferred_label),
+                exc_info=True,
+            )
+        return _KasaModelReading(model=None, failed=True)
+    _UNREADABLE_KASA_MODEL_IDS.discard(key)
+    text = raw.strip() if isinstance(raw, str) else ""
+    return _KasaModelReading(model=text or None)
 
 
 def _sonos_devices(
@@ -624,26 +662,7 @@ def build_kasa_device_view(
     pref_rows = device_discovery_store.load_ui_preferences(cache_path) if cache_path is not None else []
     excluded = _excluded_keys(pref_rows, "kasa")
     hidden = _hidden_on_mobile_keys(pref_rows, "kasa")
-    key = kd.identifier
-    return UIDeviceOut(
-        id=key,
-        family_id="kasa",
-        label=kd.preferred_label,
-        kind="switch",
-        state=_ui_state(_switch_state(kd.is_on), kd),
-        unresponsive=_device_unresponsive(kd),
-        compact_icon=_compact_icon_for_device(
-            family_id="kasa",
-            label=kd.preferred_label,
-            kind="switch",
-            kasa_model=_kasa_hardware_model(kd),
-        ),
-        mac_address=kd.mac_address,
-        host=_optional_host(getattr(kd, "host", None)),
-        identity_details=_identity_details_kasa(kd),
-        exclude_from_global=key in excluded,
-        hide_on_mobile=key in hidden,
-    )
+    return _kasa_device_out(kd, excluded=excluded, hidden_on_mobile=hidden)
 
 
 def build_sonos_device_view(
