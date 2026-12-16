@@ -6,7 +6,7 @@ import argparse
 from http import HTTPStatus
 from pathlib import Path
 from typing import cast
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, PropertyMock
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -489,6 +489,21 @@ def test_post_kasa_set_power_records_manual_off_and_on_clears_it(tmp_path: Path)
     on = client.post("/v1/ui/kasa/devices/10.0.0.1/toggle", json={"on": True})
     assert on.status_code == HTTPStatus.OK
     assert list_manual_device_off_at(cache) == {}
+
+
+def test_post_ui_device_toggle_records_manual_off_when_kasa_model_read_fails(tmp_path: Path) -> None:
+    fake = _FakeKasa("10.0.0.1", "Desk", is_on=True)
+    type(fake._kDevice).model = PropertyMock(side_effect=TypeError("'SmartErrorCode' object is not subscriptable"))
+    client, _ = _client()
+    cache = tmp_path / "cache.sqlite"
+    runtime.device_state = _state(kasa_devices=[fake], cache_path=cache)
+    runtime.discovery_error = None
+
+    response = client.post("/v1/ui/devices/kasa/10.0.0.1/toggle")
+
+    assert response.status_code == HTTPStatus.OK
+    assert response.json()["device"]["state"] == "unknown"
+    assert (DeviceFamilyId.KASA, "aa:bb:cc:dd:ee:ff") in list_manual_device_off_at(cache)
 
 
 def test_post_ui_device_toggle_does_not_record_manual_off_for_unresponsive_kasa(tmp_path: Path) -> None:

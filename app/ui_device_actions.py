@@ -14,8 +14,9 @@ from app.api.ui_state import (
     build_sonos_device_view,
     build_tailwind_device_view,
     build_vizio_device_view,
+    find_kasa_by_id,
 )
-from app.device_enums import DeviceConditionState, DeviceFamilyId
+from app.device_enums import DeviceFamilyId
 from app.device_manager import NotInitializedError
 from app.domesti_bot_cli import DeviceManagersState
 from app.expected_device_change import mark_expected_device_change
@@ -26,7 +27,6 @@ from app.sonos_device_manager import SonosDeviceManager, SonosTransitionUnavaila
 from app.vizio_device_manager import VizioDeviceManager
 
 _DEFAULT_SONOS_FAVORITE_INDEX = 0
-_MANUAL_POWER_STATES = frozenset({DeviceConditionState.OFF, DeviceConditionState.ON})
 
 
 @dataclass(frozen=True)
@@ -68,13 +68,15 @@ async def flip_ui_device(
             detail=str(exc),
         ) from exc
     device = _build_device_view(state, family, device_id)
-    if family is DeviceFamilyId.KASA and device.state in _MANUAL_POWER_STATES:
+    # Record from the commanded switch, not the tile: a tile can read "unknown" after a successful command.
+    kd = find_kasa_by_id(state.kasa_mgr, device_id) if family is DeviceFamilyId.KASA else None
+    if kd is not None:
         await asyncio.to_thread(
             note_manual_power_change,
             state.cache_path,
             family,
-            device.mac_address,
-            is_on=device.state == DeviceConditionState.ON,
+            kd.mac_address,
+            is_on=kd.is_on,
         )
     return UiDeviceFlipResult(
         device=device,
