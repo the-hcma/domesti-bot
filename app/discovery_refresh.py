@@ -215,15 +215,19 @@ async def refresh_all_device_discovery(
             new_devices = tuple(after[device_id] for device_id in new_ids)
             flat_new.extend(new_devices)
         mgr = _manager_for_slug(state, slug)
+        # The family reconnected, but may not have been able to search for new devices.
+        sweep_error = getattr(mgr, "sweep_error", None)
+        if not isinstance(sweep_error, str):
+            sweep_error = None
         family_results.append(
             DiscoveryFamilyResult(
                 device_count=len(after_devices),
                 devices=after_devices,
-                error=None,
+                error=sweep_error,
                 family_id=slug,
                 label=label,
                 new_devices=new_devices,
-                ok=True,
+                ok=sweep_error is None,
                 skipped=False,
                 skip_detail=None,
                 source=_last_discovery_source(mgr) if mgr is not None else None,

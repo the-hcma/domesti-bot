@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import errno
 import ipaddress
 import logging
 import time
@@ -358,6 +359,7 @@ class Ep1DeviceManager(DeviceManager[Ep1Device]):
         # MACs the operator forgot; a watcher stops for these (and only these), because the roster is
         # briefly empty during a rediscover and "not in the roster" alone would end every watcher.
         self._forgotten: set[str] = set()
+        self._sweep_error: str | None = None
         self._presence = presence_store if presence_store is not None else device_presence_store
         self._clients: list[APIClient] = []
         self._fetched = False
@@ -379,6 +381,12 @@ class Ep1DeviceManager(DeviceManager[Ep1Device]):
         return self.devices
 
     @property
+    def sweep_error(self) -> str | None:
+        """Why the last :meth:`fetch` could not search the LAN, or ``None``."""
+
+        return self._sweep_error
+
+    @property
     def zeroconf_timeout(self) -> float:
         return self._zeroconf_timeout
 
@@ -394,6 +402,7 @@ class Ep1DeviceManager(DeviceManager[Ep1Device]):
     async def fetch(self) -> None:
         if self._fetched:
             raise AlreadyInitializedError("Ep1DeviceManager.fetch() already completed")
+        self._sweep_error = None
         psk = self._resolved_noise_psk()
         # Taken before any connect: a cache-first upsert can overwrite a row whose host now answers as another sensor.
         cached_rows = (
@@ -1042,12 +1051,9 @@ class Ep1DeviceManager(DeviceManager[Ep1Device]):
             if self._configured_hosts:
                 return list(self._configured_hosts), False
             if self._zeroconf_discovery:
-                try:
-                    discovered = await self._zeroconf_discover_fn(timeout=self._zeroconf_timeout)
-                    if discovered:
-                        return list(discovered), False
-                except Ep1DiscoveryError as exc:
-                    _LOGGER.info("%s", exc)
+                discovered = await self._search_lan()
+                if discovered:
+                    return discovered, False
             cached = self._cache_targets()
             if cached:
                 return cached, False
@@ -1061,12 +1067,24 @@ class Ep1DeviceManager(DeviceManager[Ep1Device]):
             return base, False
         if not self._zeroconf_discovery:
             return [], False
+        return await self._search_lan(), False
+
+    async def _search_lan(self) -> list[tuple[str, int]]:
+        """mDNS search for sensors; an empty list when nothing answers or the search cannot run.
+
+        A socket error (another program holding UDP 5353) must not stop known sensors from reconnecting,
+        so it is recorded in :attr:`sweep_error` for the caller to report.
+        """
+
         try:
-            discovered = await self._zeroconf_discover_fn(timeout=self._zeroconf_timeout)
+            return list(await self._zeroconf_discover_fn(timeout=self._zeroconf_timeout))
         except Ep1DiscoveryError as exc:
             _LOGGER.info("%s", exc)
-            return [], False
-        return list(discovered), False
+        except OSError as exc:
+            hint = " UDP port 5353 is held by another program on this host." if exc.errno == errno.EADDRINUSE else ""
+            self._sweep_error = f"Could not search the LAN for new sensors: {exc}.{hint}"
+            _LOGGER.warning("EP1: %s", self._sweep_error)
+        return []
 
 
 def _apply_entity_state_to_device(

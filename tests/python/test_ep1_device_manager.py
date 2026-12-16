@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -524,6 +525,54 @@ async def test_rediscover_uses_hosts_override_and_cache_fallback(tmp_path: Path)
     # mDNS fails → fall back to cache (may include newly upserted 192.0.2.55)
     assert called_hosts
     assert mgr.devices
+    await mgr.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_rediscover_reconnects_cached_sensors_when_the_mdns_port_is_in_use(tmp_path: Path) -> None:
+    cache = tmp_path / "cache.sqlite"
+    upsert_ep1_device(cache, host="192.0.2.99", port=6053, mac="aa:bb:cc:dd:ee:01", friendly_name="Cached")
+    info = MagicMock()
+    info.mac_address = "AA:BB:CC:DD:EE:01"
+    info.friendly_name = "Cached"
+    info.name = "cached"
+    client = MagicMock()
+    client.connect = AsyncMock()
+    client.disconnect = AsyncMock()
+    client.device_info = AsyncMock(return_value=info)
+    client.list_entities_services = AsyncMock(
+        return_value=([BinarySensorInfo(object_id="occupancy", key=1, name="Occupancy")], [])
+    )
+    client.subscribe_states = MagicMock(side_effect=lambda on_state: on_state(BinarySensorState(key=1, state=False)))
+    port_busy = True
+
+    async def _mdns(*, timeout: float) -> list[tuple[str, int]]:
+        del timeout
+        if port_busy:
+            raise OSError(errno.EADDRINUSE, "Address already in use")
+        raise Ep1DiscoveryError("none")
+
+    mgr = Ep1DeviceManager(
+        configured_hosts=[],
+        discovery_cache_path=cache,
+        noise_psk=None,
+        zeroconf_discovery=True,
+        zeroconf_discover_fn=_mdns,
+        api_client_factory=lambda *_a, **_k: client,
+    )
+    await mgr.fetch()
+    assert mgr.sweep_error is None
+
+    await mgr.rediscover()
+
+    assert [(d.host, d.unresponsive) for d in mgr.devices] == [("192.0.2.99", False)]
+    assert mgr.sweep_error is not None
+    assert "UDP port 5353" in mgr.sweep_error
+
+    port_busy = False
+    await mgr.rediscover()
+
+    assert mgr.sweep_error is None
     await mgr.disconnect()
 
 

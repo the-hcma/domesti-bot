@@ -2140,6 +2140,8 @@ async def dispatch_repl_action(
             try:
                 await ep1_mgr.rediscover()
                 await _maybe_restart_device_state_watchers_after_ep1()
+                if ep1_mgr.sweep_error is not None:
+                    print(theme.err(ep1_mgr.sweep_error), file=sys.stderr)
                 return {
                     "slug": slug,
                     "skipped": False,

@@ -221,6 +221,30 @@ async def test_refresh_failure_reports_post_failure_count_and_restarts_when_othe
 
 
 @pytest.mark.asyncio
+async def test_refresh_reports_ep1_search_error_and_still_restarts_watchers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ep1 = SimpleNamespace(
+        devices=[_device("aa:bb:cc:dd:ee:20", "Office Sensor")],
+        last_discovery_source="discovery",
+        rediscover=AsyncMock(),
+        sweep_error="Could not search the LAN for new sensors: port in use.",
+    )
+    state = _state()._replace(ep1_mgr=cast(Any, ep1))
+    restart = AsyncMock()
+    monkeypatch.setattr("app.server_runtime.runtime.device_state", state)
+    monkeypatch.setattr("app.server_runtime.runtime.restart_device_state_watchers", restart)
+
+    result = await refresh_all_device_discovery(state, restart_watchers=True)
+
+    ep1_result = next(family for family in result.families if family.family_id == "ep1")
+    assert ep1_result.ok is False
+    assert ep1_result.error == ep1.sweep_error
+    assert ep1_result.device_count == 1
+    restart.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 async def test_refresh_failure_keeps_readable_roster_count(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
