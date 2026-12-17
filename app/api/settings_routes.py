@@ -992,7 +992,8 @@ async def _reload_ep1_manager() -> bool:
         await runtime.restart_device_state_watchers()
     except Exception:
         return False
-    return True
+    # A search that could not run and left no sensors is not a completed reload.
+    return not (isinstance(mgr.sweep_error, str) and not mgr.devices)
 
 
 def _kasa_motion_tuning_out(snapshot: KasaMotionTuningSnapshot) -> KasaMotionTuningOut:

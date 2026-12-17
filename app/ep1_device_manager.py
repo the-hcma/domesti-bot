@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import errno
 import ipaddress
 import logging
 import time
@@ -81,7 +82,7 @@ async def discover_ep1_hosts(*, timeout: float = DEFAULT_EP1_ZEROCONF_TIMEOUT_S)
     """
     found: dict[tuple[str, int], None] = {}
     done = asyncio.Event()
-    zc = AsyncZeroconf()
+    zc = _open_zeroconf()
     pending: set[asyncio.Task[None]] = set()
 
     async def resolve_service(service_type: str, name: str) -> None:
@@ -358,6 +359,9 @@ class Ep1DeviceManager(DeviceManager[Ep1Device]):
         # MACs the operator forgot; a watcher stops for these (and only these), because the roster is
         # briefly empty during a rediscover and "not in the roster" alone would end every watcher.
         self._forgotten: set[str] = set()
+        self._sweep_error: str | None = None
+        # The roster before a rediscover, which stands in for the discovery cache when that is disabled.
+        self._previous_rows: list[tuple[str, int, str | None, str | None]] = []
         self._presence = presence_store if presence_store is not None else device_presence_store
         self._clients: list[APIClient] = []
         self._fetched = False
@@ -379,6 +383,12 @@ class Ep1DeviceManager(DeviceManager[Ep1Device]):
         return self.devices
 
     @property
+    def sweep_error(self) -> str | None:
+        """Why the last :meth:`fetch` could not search the LAN, or ``None``."""
+
+        return self._sweep_error
+
+    @property
     def zeroconf_timeout(self) -> float:
         return self._zeroconf_timeout
 
@@ -394,6 +404,7 @@ class Ep1DeviceManager(DeviceManager[Ep1Device]):
     async def fetch(self) -> None:
         if self._fetched:
             raise AlreadyInitializedError("Ep1DeviceManager.fetch() already completed")
+        self._sweep_error = None
         psk = self._resolved_noise_psk()
         # Taken before any connect: a cache-first upsert can overwrite a row whose host now answers as another sensor.
         cached_rows = (
@@ -402,6 +413,8 @@ class Ep1DeviceManager(DeviceManager[Ep1Device]):
             else []
         )
         targets, used_cache_only = await self._resolve_targets()
+        if self._discovery_cache_path is None:
+            cached_rows = self._previous_rows
         if not targets:
             self._fetched = True
             if self._force_discovery:
@@ -461,10 +474,10 @@ class Ep1DeviceManager(DeviceManager[Ep1Device]):
                 self._discovery_cache_path,
                 [(device.host, device.port, device.mac_address, device.display_name) for device in self.devices],
             )
-        if connected_any:
-            self._last_discovery_source = "cache" if used_cache_only else "discovery"
-        elif self._devices:
-            self._last_discovery_source = "cache" if used_cache_only else "discovery"
+        # A search that could not run is not a LAN discovery, whatever targets were then used.
+        source = "cache" if used_cache_only or self._sweep_error is not None else "discovery"
+        if connected_any or self._devices:
+            self._last_discovery_source = source
         else:
             self._last_discovery_source = None
 
@@ -514,6 +527,9 @@ class Ep1DeviceManager(DeviceManager[Ep1Device]):
         previous_fetched = self._fetched
         previous_source = self._last_discovery_source
         await self.disconnect()
+        self._previous_rows = [
+            (device.host, device.port, device.mac_address, device.display_name) for device in previous_devices.values()
+        ]
         self._devices.clear()
         self._fetched = False
         previous = self._force_discovery
@@ -1042,15 +1058,14 @@ class Ep1DeviceManager(DeviceManager[Ep1Device]):
             if self._configured_hosts:
                 return list(self._configured_hosts), False
             if self._zeroconf_discovery:
-                try:
-                    discovered = await self._zeroconf_discover_fn(timeout=self._zeroconf_timeout)
-                    if discovered:
-                        return list(discovered), False
-                except Ep1DiscoveryError as exc:
-                    _LOGGER.info("%s", exc)
+                discovered = await self._search_lan()
+                if discovered:
+                    return discovered, False
             cached = self._cache_targets()
             if cached:
                 return cached, False
+            if self._discovery_cache_path is None:
+                return [(host, port) for host, port, _mac, _name in self._previous_rows], False
             return [], False
 
         base = self._initial_targets()
@@ -1061,12 +1076,23 @@ class Ep1DeviceManager(DeviceManager[Ep1Device]):
             return base, False
         if not self._zeroconf_discovery:
             return [], False
+        return await self._search_lan(), False
+
+    async def _search_lan(self) -> list[tuple[str, int]]:
+        """mDNS search for sensors; an empty list when nothing answers or the search cannot run.
+
+        A socket error must not stop known sensors from reconnecting, so it is recorded in
+        :attr:`sweep_error` for the caller to report.
+        """
+
         try:
-            discovered = await self._zeroconf_discover_fn(timeout=self._zeroconf_timeout)
+            return list(await self._zeroconf_discover_fn(timeout=self._zeroconf_timeout))
         except Ep1DiscoveryError as exc:
             _LOGGER.info("%s", exc)
-            return [], False
-        return list(discovered), False
+        except OSError as exc:
+            self._sweep_error = f"Could not search the LAN for new sensors: {exc}."
+            _LOGGER.warning("EP1: %s", self._sweep_error)
+        return []
 
 
 def _apply_entity_state_to_device(
@@ -1164,6 +1190,21 @@ def _occupancy_from_state(state: EntityState | None) -> bool | None:
     if getattr(state, "missing_state", False):
         return None
     return bool(state.state)
+
+
+def _open_zeroconf() -> AsyncZeroconf:
+    """mDNS client for one search, without UDP 5353 when another program holds that port.
+
+    Unicast mode asks from an ephemeral port and the sensors answer it directly, so it
+    does not need the shared multicast port.
+    """
+    try:
+        return AsyncZeroconf()
+    except OSError as exc:
+        if exc.errno != errno.EADDRINUSE:
+            raise
+        _LOGGER.info("EP1: UDP 5353 is held by another program; searching from an ephemeral port instead")
+        return AsyncZeroconf(unicast=True)
 
 
 def _pick_ep1_host_address(info: AsyncServiceInfo) -> str | None:

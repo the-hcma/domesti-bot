@@ -256,6 +256,16 @@ def test_print_family_parallel_line_omits_source_when_none(
     assert "LAN discovery" not in out
 
 
+def test_print_family_parallel_line_shows_a_search_warning_after_ready(capsys: pytest.CaptureFixture[str]) -> None:
+    result = {"ok": True, "source": "cache", "count": 0, "warning": "Could not search the LAN for new sensors: x."}
+
+    _print_family_parallel_line(_Theme(enabled=False), "ep1", result, ok_verb="ready")
+
+    captured = capsys.readouterr()
+    assert "ready (cache, 0 sensors)" in captured.out
+    assert "Could not search the LAN for new sensors: x." in captured.err
+
+
 def test_print_family_parallel_line_falls_back_to_bare_ready_without_source_or_count(
     capsys: pytest.CaptureFixture[str],
 ) -> None:

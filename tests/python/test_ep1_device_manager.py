@@ -4,9 +4,10 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 from pathlib import Path
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import pytest
 from aioesphomeapi.model import (
@@ -18,7 +19,7 @@ from aioesphomeapi.model import (
 
 from app.device_discovery_store import load_ep1_devices, upsert_ep1_device
 from app.device_enums import DeviceConditionState, Ep1EntityRole
-from app.ep1_device_manager import Ep1Device, Ep1DeviceManager, Ep1DiscoveryError
+from app.ep1_device_manager import Ep1Device, Ep1DeviceManager, Ep1DiscoveryError, discover_ep1_hosts
 
 
 @pytest.mark.asyncio
@@ -524,6 +525,124 @@ async def test_rediscover_uses_hosts_override_and_cache_fallback(tmp_path: Path)
     # mDNS fails → fall back to cache (may include newly upserted 192.0.2.55)
     assert called_hosts
     assert mgr.devices
+    await mgr.disconnect()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cached", [True, False])
+async def test_rediscover_reconnects_known_sensors_when_the_mdns_port_is_in_use(tmp_path: Path, cached: bool) -> None:
+    cache = tmp_path / "cache.sqlite" if cached else None
+    if cache is not None:
+        upsert_ep1_device(cache, host="192.0.2.99", port=6053, mac="aa:bb:cc:dd:ee:01", friendly_name="Cached")
+    info = MagicMock()
+    info.mac_address = "AA:BB:CC:DD:EE:01"
+    info.friendly_name = "Cached"
+    info.name = "cached"
+    client = MagicMock()
+    client.connect = AsyncMock()
+    client.disconnect = AsyncMock()
+    client.device_info = AsyncMock(return_value=info)
+    client.list_entities_services = AsyncMock(
+        return_value=([BinarySensorInfo(object_id="occupancy", key=1, name="Occupancy")], [])
+    )
+    client.subscribe_states = MagicMock(side_effect=lambda on_state: on_state(BinarySensorState(key=1, state=False)))
+    port_busy = False
+
+    async def _mdns(*, timeout: float) -> list[tuple[str, int]]:
+        del timeout
+        if port_busy:
+            raise OSError(errno.EADDRINUSE, "Address already in use")
+        return [("192.0.2.99", 6053)]
+
+    mgr = Ep1DeviceManager(
+        configured_hosts=[],
+        discovery_cache_path=cache,
+        noise_psk=None,
+        zeroconf_discovery=True,
+        zeroconf_discover_fn=_mdns,
+        api_client_factory=lambda *_a, **_k: client,
+    )
+    await mgr.fetch()
+    assert mgr.sweep_error is None
+
+    port_busy = True
+    await mgr.rediscover()
+
+    assert [(d.host, d.unresponsive) for d in mgr.devices] == [("192.0.2.99", False)]
+    assert mgr.last_discovery_source == "cache"
+    assert mgr.sweep_error is not None
+    assert "Address already in use" in mgr.sweep_error
+
+    port_busy = False
+    await mgr.rediscover()
+
+    assert mgr.sweep_error is None
+    await mgr.disconnect()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("bind_errno", "falls_back"), [(errno.EADDRINUSE, True), (errno.EACCES, False)])
+async def test_discover_ep1_hosts_uses_unicast_only_when_the_mdns_port_is_held(
+    bind_errno: int, falls_back: bool
+) -> None:
+    unicast_client = MagicMock()
+    unicast_client.async_close = AsyncMock()
+    browser = MagicMock()
+    browser.async_cancel = AsyncMock()
+
+    def _zeroconf(*, unicast: bool = False) -> MagicMock:
+        if not unicast:
+            raise OSError(bind_errno, "bind failed")
+        return unicast_client
+
+    with (
+        patch("app.ep1_device_manager.AsyncZeroconf", side_effect=_zeroconf) as factory,
+        patch("app.ep1_device_manager.AsyncServiceBrowser", return_value=browser),
+    ):
+        expected = Ep1DiscoveryError if falls_back else OSError
+        with pytest.raises(expected):
+            await discover_ep1_hosts(timeout=0.01)
+
+    assert factory.call_args_list == ([call(), call(unicast=True)] if falls_back else [call()])
+    assert unicast_client.async_close.await_count == (1 if falls_back else 0)
+
+
+@pytest.mark.asyncio
+async def test_rediscover_without_cache_reconnects_known_sensors_when_the_search_finds_nothing() -> None:
+    info = MagicMock()
+    info.mac_address = "AA:BB:CC:DD:EE:01"
+    info.friendly_name = "Known"
+    info.name = "known"
+    client = MagicMock()
+    client.connect = AsyncMock()
+    client.disconnect = AsyncMock()
+    client.device_info = AsyncMock(return_value=info)
+    client.list_entities_services = AsyncMock(
+        return_value=([BinarySensorInfo(object_id="occupancy", key=1, name="Occupancy")], [])
+    )
+    client.subscribe_states = MagicMock(side_effect=lambda on_state: on_state(BinarySensorState(key=1, state=False)))
+    answers = True
+
+    async def _mdns(*, timeout: float) -> list[tuple[str, int]]:
+        if not answers:
+            raise Ep1DiscoveryError(f"no answer within {timeout}s")
+        return [("192.0.2.99", 6053)]
+
+    mgr = Ep1DeviceManager(
+        configured_hosts=[],
+        discovery_cache_path=None,
+        noise_psk=None,
+        zeroconf_discovery=True,
+        zeroconf_discover_fn=_mdns,
+        api_client_factory=lambda *_a, **_k: client,
+    )
+    await mgr.fetch()
+
+    answers = False
+    await mgr.rediscover()
+
+    assert [(d.host, d.unresponsive) for d in mgr.devices] == [("192.0.2.99", False)]
+    assert mgr.sweep_error is None
     await mgr.disconnect()
 
 
