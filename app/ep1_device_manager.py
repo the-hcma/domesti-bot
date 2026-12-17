@@ -413,7 +413,7 @@ class Ep1DeviceManager(DeviceManager[Ep1Device]):
             else []
         )
         targets, used_cache_only = await self._resolve_targets()
-        if self._sweep_error is not None and self._discovery_cache_path is None:
+        if self._discovery_cache_path is None:
             cached_rows = self._previous_rows
         if not targets:
             self._fetched = True
@@ -1064,7 +1064,7 @@ class Ep1DeviceManager(DeviceManager[Ep1Device]):
             cached = self._cache_targets()
             if cached:
                 return cached, False
-            if self._sweep_error is not None and self._discovery_cache_path is None:
+            if self._discovery_cache_path is None:
                 return [(host, port) for host, port, _mac, _name in self._previous_rows], False
             return [], False
 
