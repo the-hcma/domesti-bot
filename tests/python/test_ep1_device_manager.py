@@ -7,7 +7,7 @@ import asyncio
 import errno
 from pathlib import Path
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import pytest
 from aioesphomeapi.model import (
@@ -19,7 +19,7 @@ from aioesphomeapi.model import (
 
 from app.device_discovery_store import load_ep1_devices, upsert_ep1_device
 from app.device_enums import DeviceConditionState, Ep1EntityRole
-from app.ep1_device_manager import Ep1Device, Ep1DeviceManager, Ep1DiscoveryError
+from app.ep1_device_manager import Ep1Device, Ep1DeviceManager, Ep1DiscoveryError, discover_ep1_hosts
 
 
 @pytest.mark.asyncio
@@ -571,13 +571,40 @@ async def test_rediscover_reconnects_known_sensors_when_the_mdns_port_is_in_use(
     assert [(d.host, d.unresponsive) for d in mgr.devices] == [("192.0.2.99", False)]
     assert mgr.last_discovery_source == "cache"
     assert mgr.sweep_error is not None
-    assert "UDP port 5353" in mgr.sweep_error
+    assert "Address already in use" in mgr.sweep_error
 
     port_busy = False
     await mgr.rediscover()
 
     assert mgr.sweep_error is None
     await mgr.disconnect()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("bind_errno", "falls_back"), [(errno.EADDRINUSE, True), (errno.EACCES, False)])
+async def test_discover_ep1_hosts_uses_unicast_only_when_the_mdns_port_is_held(
+    bind_errno: int, falls_back: bool
+) -> None:
+    unicast_client = MagicMock()
+    unicast_client.async_close = AsyncMock()
+    browser = MagicMock()
+    browser.async_cancel = AsyncMock()
+
+    def _zeroconf(*, unicast: bool = False) -> MagicMock:
+        if not unicast:
+            raise OSError(bind_errno, "bind failed")
+        return unicast_client
+
+    with (
+        patch("app.ep1_device_manager.AsyncZeroconf", side_effect=_zeroconf) as factory,
+        patch("app.ep1_device_manager.AsyncServiceBrowser", return_value=browser),
+    ):
+        expected = Ep1DiscoveryError if falls_back else OSError
+        with pytest.raises(expected):
+            await discover_ep1_hosts(timeout=0.01)
+
+    assert factory.call_args_list == ([call(), call(unicast=True)] if falls_back else [call()])
+    assert unicast_client.async_close.await_count == (1 if falls_back else 0)
 
 
 @pytest.mark.asyncio

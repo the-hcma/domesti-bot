@@ -82,7 +82,7 @@ async def discover_ep1_hosts(*, timeout: float = DEFAULT_EP1_ZEROCONF_TIMEOUT_S)
     """
     found: dict[tuple[str, int], None] = {}
     done = asyncio.Event()
-    zc = AsyncZeroconf()
+    zc = _open_zeroconf()
     pending: set[asyncio.Task[None]] = set()
 
     async def resolve_service(service_type: str, name: str) -> None:
@@ -1081,8 +1081,8 @@ class Ep1DeviceManager(DeviceManager[Ep1Device]):
     async def _search_lan(self) -> list[tuple[str, int]]:
         """mDNS search for sensors; an empty list when nothing answers or the search cannot run.
 
-        A socket error (another program holding UDP 5353) must not stop known sensors from reconnecting,
-        so it is recorded in :attr:`sweep_error` for the caller to report.
+        A socket error must not stop known sensors from reconnecting, so it is recorded in
+        :attr:`sweep_error` for the caller to report.
         """
 
         try:
@@ -1090,8 +1090,7 @@ class Ep1DeviceManager(DeviceManager[Ep1Device]):
         except Ep1DiscoveryError as exc:
             _LOGGER.info("%s", exc)
         except OSError as exc:
-            hint = " UDP port 5353 is held by another program on this host." if exc.errno == errno.EADDRINUSE else ""
-            self._sweep_error = f"Could not search the LAN for new sensors: {exc}.{hint}"
+            self._sweep_error = f"Could not search the LAN for new sensors: {exc}."
             _LOGGER.warning("EP1: %s", self._sweep_error)
         return []
 
@@ -1191,6 +1190,21 @@ def _occupancy_from_state(state: EntityState | None) -> bool | None:
     if getattr(state, "missing_state", False):
         return None
     return bool(state.state)
+
+
+def _open_zeroconf() -> AsyncZeroconf:
+    """mDNS client for one search, without UDP 5353 when another program holds that port.
+
+    Unicast mode asks from an ephemeral port and the sensors answer it directly, so it
+    does not need the shared multicast port.
+    """
+    try:
+        return AsyncZeroconf()
+    except OSError as exc:
+        if exc.errno != errno.EADDRINUSE:
+            raise
+        _LOGGER.info("EP1: UDP 5353 is held by another program; searching from an ephemeral port instead")
+        return AsyncZeroconf(unicast=True)
 
 
 def _pick_ep1_host_address(info: AsyncServiceInfo) -> str | None:
