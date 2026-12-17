@@ -40,6 +40,8 @@ domesti-bot --version           # package version and source commit
 
 Set `DOMESTI_API_KEY` (and ideally a different `DOMESTI_ADMIN_API_KEY`, so the key a page carries cannot change settings; if the two values are equal, that value gets admin access) when binding to the LAN or any network you do not fully trust. See [Configuration](#configuration) below.
 
+**`orjson` in audits:** a `pipx` or `pip` install still downloads `orjson`, because `gotailwind` requires it, so dependency audits will list its advisories ([#1004](https://github.com/the-hcma/domesti-bot/issues/1004)). `import orjson` loads the patched `meteorjson` fork instead. Package metadata cannot drop another library's dependency; only a uv checkout leaves `orjson` out. This goes away once [`gotailwind` drops it](https://github.com/frenck/python-gotailwind/issues/1020).
+
 PyPI releases are built with the web bundle included; no Node.js is required at runtime. See [`docs/RELEASING.md`](docs/RELEASING.md) for how maintainers publish.
 
 ### Develop from a git checkout

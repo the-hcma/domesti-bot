@@ -63,6 +63,7 @@ dependencies = [
     "idna>=3.21",
     "lxml>=6.2.1",
     "mashumaro>=3.23",
+    "meteorjson[orjson]>=3.13.0",
     "playwright>=1.65.3",
     "prompt_toolkit>=3.0.43",
     "protobuf>=7.36.2",
@@ -111,6 +112,9 @@ artifacts = [
 
 [tool.uv]
 package = true
+# orjson 3.13.0 has unpatched memory-safety and key-collision bugs (issue #1004). meteorjson is the
+# patched Trail of Bits fork; its orjson extra serves ``import orjson`` to the libraries that need it.
+exclude-dependencies = ["orjson"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests/python"]
