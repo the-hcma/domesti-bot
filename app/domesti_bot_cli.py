@@ -433,6 +433,8 @@ def _print_family_parallel_line(
             bits.append(f"{count} {unit}")
         suffix = f" ({', '.join(bits)})" if bits else ""
         print(theme.ok(f"  {label}: {ok_verb}{suffix}"), flush=True)
+        if warning := result.get("warning"):
+            print(theme.err(f"  {label}: {warning}"), file=sys.stderr, flush=True)
     else:
         print(theme.dim(f"  {label}: (no status)"), flush=True)
 
@@ -3243,6 +3245,7 @@ async def bootstrap_device_managers(
                 "mgr": mgr,
                 "source": mgr.last_discovery_source,
                 "count": len(mgr.devices),
+                "warning": mgr.sweep_error,
             }
         except Exception as ex:
             await mgr.disconnect()
