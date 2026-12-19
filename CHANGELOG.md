@@ -1,5 +1,22 @@
 # Changelog
 
+## [2.2.0](https://github.com/the-hcma/domesti-bot/compare/domesti-bot-v2.1.2...domesti-bot-v2.2.0) (2026-12-19)
+
+
+### Features
+
+* add visitor mode to keep selected devices on ([#985](https://github.com/the-hcma/domesti-bot/issues/985)) ([2eb0710](https://github.com/the-hcma/domesti-bot/commit/2eb0710430e944e92454e0d46184537b4dc7c2f4))
+* **web:** group Automations → Visitors devices by family ([#988](https://github.com/the-hcma/domesti-bot/issues/988)) ([0645b05](https://github.com/the-hcma/domesti-bot/commit/0645b05f3df5393d185aaeb0cab03f3bf77871dd))
+
+
+### Bug Fixes
+
+* **deps:** replace orjson with the patched meteorjson fork ([#1004](https://github.com/the-hcma/domesti-bot/issues/1004)) ([#1015](https://github.com/the-hcma/domesti-bot/issues/1015)) ([a0e5ced](https://github.com/the-hcma/domesti-bot/commit/a0e5cedab9479fa9ec8fc80fee76555d15fb414c))
+* **ep1:** discover sensors when UDP 5353 is held by another program ([#1012](https://github.com/the-hcma/domesti-bot/issues/1012)) ([#1013](https://github.com/the-hcma/domesti-bot/issues/1013)) ([44252c6](https://github.com/the-hcma/domesti-bot/commit/44252c6052bc22edcfc2204385efcee0cb307daf))
+* **rules:** align daytime basement arrival with morning schedules ([#996](https://github.com/the-hcma/domesti-bot/issues/996)) ([ebeb613](https://github.com/the-hcma/domesti-bot/commit/ebeb6134b0864ebd1642d5bcf9e5eaca68a4eb18))
+* **time:** show local time with UTC in parentheses in human-facing timestamps ([#976](https://github.com/the-hcma/domesti-bot/issues/976)) ([22a0736](https://github.com/the-hcma/domesti-bot/commit/22a07367e1c9526b99d412ebb0656da05a2d08bc))
+* **ui-state:** keep one unreadable Kasa device from failing the whole UI state ([#1010](https://github.com/the-hcma/domesti-bot/issues/1010)) ([#1011](https://github.com/the-hcma/domesti-bot/issues/1011)) ([a89a469](https://github.com/the-hcma/domesti-bot/commit/a89a46969f354cd1d60f15de310ee526645c4453))
+
 ## [2.1.2](https://github.com/the-hcma/domesti-bot/compare/domesti-bot-v2.1.1...domesti-bot-v2.1.2) (2026-11-24)
 
 
