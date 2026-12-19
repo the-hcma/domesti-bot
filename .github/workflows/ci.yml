@@ -67,9 +67,9 @@ jobs:
         env:
           PR_STATE: ${{ steps.pr-state.outputs.state }}
         run: |
-          # Skip when the PR is already merged — a stack rebase can push a commit to the
-          # next branch after a merge lands, which would otherwise trigger a redundant CI
-          # run on an already-validated diff.
+          # Skip only when the triggering PR is already merged. A late event
+          # or a run that starts after the merge would otherwise repeat CI.
+          # A restacked next branch has its own open PR, so its CI still runs.
           if [[ "$PR_STATE" == "MERGED" ]]; then
             echo "skip=true" >> "$GITHUB_OUTPUT"
             exit 0
