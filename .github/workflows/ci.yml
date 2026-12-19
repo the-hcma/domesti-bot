@@ -27,6 +27,18 @@ permissions:
   contents: read
 
 jobs:
+  signed-commits:
+    name: Signed commits
+    permissions:
+      contents: read
+      pull-requests: read
+    # Pinned image (never -latest) recognized natively by actionlint 1.7.12 without
+    # requiring a consumer .github/actionlint.yaml allowlist entry (#928).
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: the-hcma/repository-helpers/actions/check-signed-commits@612748d0daee7517097fdbb5bee7b4a00643f49f
+
   guard:
     permissions:
       contents: read
