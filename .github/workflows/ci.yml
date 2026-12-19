@@ -12,11 +12,9 @@ on:
     - cron: '0 7 * * 4'
   workflow_dispatch:
 
-# Cancel in-progress reruns for the same trigger only. push and pull_request must
-# not share a group: cancel-in-progress would leave CANCELLED required checks on
-# the PR commit and block merge even when pull_request CI passed. pull_request
-# actions are also split (opened/synchronize vs edited) so review-bot description
-# patches do not cancel an in-flight test run for the same commit.
+# Cancel in-progress reruns for the same trigger only. pull_request actions are
+# split (opened/synchronize vs edited) so review-bot description patches do not
+# cancel an in-flight test run for the same commit.
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.event.merge_group.head_sha || github.ref }}-${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}-${{ github.event.action || github.event_name }}
   cancel-in-progress: true
@@ -67,13 +65,8 @@ jobs:
 
       - id: set-skip
         env:
-          GH_TOKEN: ${{ github.token }}
-          HEAD_REF: ${{ github.head_ref || github.ref_name }}
           PR_STATE: ${{ steps.pr-state.outputs.state }}
         run: |
-          # GitHub's native merge queue uses merge_group events — those MUST run CI
-          # (required checks). Pushes to gh-readonly-queue/** are ignored via
-          # branches-ignore above so they do not double-trigger.
           # Skip when the PR is already merged — a stack rebase can push a commit to the
           # next branch after a merge lands, which would otherwise trigger a redundant CI
           # run on an already-validated diff.
