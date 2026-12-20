@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass
+from email.utils import parseaddr
 from pathlib import Path
 
 from sqlalchemy.orm import Session
@@ -62,10 +63,13 @@ def load_smtp_config(path: Path) -> SmtpConfigRecord | None:
         row = session.get(SmtpSettings, _SMTP_SETTINGS_ID)
         if row is None:
             return None
-        stored_display_name = row.from_display_name or ""
+        stored_display_name = (row.from_display_name or "").strip()
+        from_address, legacy_display_name = _loaded_from_fields(row.from_address)
+        if stored_display_name == "":
+            stored_display_name = legacy_display_name
         return SmtpConfigRecord(
-            from_address=row.from_address,
-            from_display_name=stored_display_name.strip(),
+            from_address=from_address,
+            from_display_name=stored_display_name,
             host=row.host,
             last_test_recipient=row.last_test_recipient,
             mail_domain=row.mail_domain,
@@ -163,6 +167,16 @@ def smtp_send_ready(record: SmtpConfigRecord | None) -> bool:
     if record.username.strip() == "":
         return True
     return record.password_configured
+
+
+def _loaded_from_fields(raw: str) -> tuple[str, str]:
+    """Split a stored From value into a bare mailbox and any legacy display name."""
+    trimmed = raw.strip()
+    parsed_name, parsed_address = parseaddr(trimmed)
+    address = parsed_address.strip()
+    if address == "" or "@" not in address:
+        return trimmed, ""
+    return address, parsed_name.strip()
 
 
 def _stored_display_name(value: str) -> str | None:

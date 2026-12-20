@@ -415,15 +415,15 @@ def send_vacation_mode_anomaly_email(
         subject = f"domesti-bot [test] {subject_core}"
     else:
         subject = f"domesti-bot {subject_core}"
-    message = build_outbound_message(
-        from_address=params.from_address,
-        from_display_name=params.from_display_name,
-        html_body=html_body,
-        plain_body=plain_body,
-        subject=subject,
-        to_addresses=recipients,
-    )
     try:
+        message = build_outbound_message(
+            from_address=params.from_address,
+            from_display_name=params.from_display_name,
+            html_body=html_body,
+            plain_body=plain_body,
+            subject=subject,
+            to_addresses=recipients,
+        )
         delivery = deliver_outbound_email(params, message)
     except Exception as exc:
         friendly = record_outbound_smtp_failure(exc, host=params.host)
@@ -490,15 +490,15 @@ def send_vacation_mode_transition_email(
         subject = "domesti-bot vacation mode on"
     else:
         subject = "domesti-bot vacation mode off"
-    message = build_outbound_message(
-        from_address=params.from_address,
-        from_display_name=params.from_display_name,
-        html_body=html_body,
-        plain_body=plain_body,
-        subject=subject,
-        to_addresses=recipients,
-    )
     try:
+        message = build_outbound_message(
+            from_address=params.from_address,
+            from_display_name=params.from_display_name,
+            html_body=html_body,
+            plain_body=plain_body,
+            subject=subject,
+            to_addresses=recipients,
+        )
         delivery = deliver_outbound_email(params, message)
     except Exception as exc:
         friendly = record_outbound_smtp_failure(exc, host=params.host)

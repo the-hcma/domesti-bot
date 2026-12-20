@@ -15,7 +15,7 @@ from app.api.schemas import (
 )
 from app.api.settings_routes import discovery_cache_path_from_request
 from app.db.secrets import SecretsConfigurationError
-from app.outbound_email import send_test_email
+from app.outbound_email import is_bare_from_address, send_test_email
 from app.smtp_service import SmtpConnectionParams, smtp_friendly_error
 from app.smtp_store import (
     SmtpConfigRecord,
@@ -161,8 +161,7 @@ def _validate_smtp_body(body: SmtpConfigIn) -> None:
             status_code=HTTPStatus.UNPROCESSABLE_ENTITY,
             detail="Expected from address, got empty value",
         )
-    from_address = body.from_address.strip()
-    if "<" in from_address or ">" in from_address or "@" not in from_address:
+    if not is_bare_from_address(body.from_address):
         raise HTTPException(
             status_code=HTTPStatus.UNPROCESSABLE_ENTITY,
             detail="Expected a bare from address",

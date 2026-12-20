@@ -10,9 +10,11 @@ import pytest
 from app.outbound_email import (
     automations_mail_url,
     automations_vacation_url,
+    bare_from_address,
     build_outbound_message,
     default_from_display_name,
     format_from_header,
+    is_bare_from_address,
     provenance_footer,
     resolve_from_display_name,
     rule_fire_provenance_footer,
@@ -85,11 +87,28 @@ def test_format_from_header_quotes_display_name_with_spaces() -> None:
     )
 
 
-def test_format_from_header_rejects_from_address_with_display_name() -> None:
-    with pytest.raises(ValueError, match="bare from address"):
+def test_bare_from_address_extracts_mailbox_from_legacy_from() -> None:
+    assert bare_from_address("Domesti Bot <noreply@example.com>") == "noreply@example.com"
+    assert is_bare_from_address("noreply@example.com") is True
+    assert is_bare_from_address("Domesti Bot <noreply@example.com>") is False
+    assert is_bare_from_address("a@example.com,b@example.com") is False
+
+
+def test_format_from_header_extracts_mailbox_from_legacy_from() -> None:
+    assert (
         format_from_header(
             display_name="Domesti Bot (tron)",
             from_address="Domesti Bot <noreply@example.com>",
+        )
+        == '"Domesti Bot (tron)" <noreply@example.com>'
+    )
+
+
+def test_format_from_header_rejects_line_breaks_in_display_name() -> None:
+    with pytest.raises(ValueError, match="line breaks"):
+        format_from_header(
+            display_name="Domesti Bot\nInjected",
+            from_address="noreply@example.com",
         )
 
 

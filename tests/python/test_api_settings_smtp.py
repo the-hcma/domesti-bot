@@ -186,6 +186,49 @@ def test_post_smtp_test_email_uses_display_name_and_bare_envelope(
     assert send_args.kwargs["from_addr"] == "noreply@example.com"
 
 
+def test_put_smtp_rejects_comma_separated_from_address(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.setenv("DOMESTI_BOT_SECRETS_KEY", Fernet.generate_key().decode("ascii"))
+    client, _app = _client(cache_path=tmp_path / "ui.sqlite")
+    response = client.put(
+        "/v1/settings/smtp",
+        json={
+            "host": "localhost",
+            "port": 25,
+            "username": "",
+            "password": "secret",
+            "mail_domain": "example.com",
+            "from_address": "a@example.com,b@example.com",
+        },
+    )
+    assert response.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert response.json()["detail"] == "Expected a bare from address"
+
+
+def test_put_smtp_rejects_display_name_with_line_break(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.setenv("DOMESTI_BOT_SECRETS_KEY", Fernet.generate_key().decode("ascii"))
+    client, _app = _client(cache_path=tmp_path / "ui.sqlite")
+    response = client.put(
+        "/v1/settings/smtp",
+        json={
+            "host": "localhost",
+            "port": 25,
+            "username": "",
+            "password": "secret",
+            "mail_domain": "example.com",
+            "from_address": "noreply@example.com",
+            "from_display_name": "Domesti Bot\nInjected",
+        },
+    )
+    assert response.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert response.json()["detail"] == "Expected from display name without line breaks"
+
+
 def test_put_smtp_rejects_from_address_with_display_name(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,

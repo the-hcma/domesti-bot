@@ -6,7 +6,9 @@ from pathlib import Path
 
 import pytest
 from cryptography.fernet import Fernet
+from sqlalchemy import text
 
+from app.db.engine import dispose_engine, get_engine
 from app.smtp_store import (
     SmtpConfigRecord,
     SmtpConfigSave,
@@ -60,6 +62,37 @@ def test_smtp_send_ready_requires_password_when_username_set() -> None:
 def test_smtp_send_ready_rejects_missing_row(tmp_path: Path) -> None:
     del tmp_path
     assert smtp_send_ready(None) is False
+
+
+def test_load_smtp_config_splits_legacy_from_address(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.setenv("DOMESTI_BOT_SECRETS_KEY", Fernet.generate_key().decode("ascii"))
+    db = tmp_path / "ui.sqlite"
+    save_smtp_config(
+        db,
+        SmtpConfigSave(
+            from_address="noreply@example.com",
+            from_display_name="",
+            host="localhost",
+            mail_domain="example.com",
+            password=None,
+            port=25,
+            username="",
+        ),
+    )
+    engine = get_engine(db)
+    with engine.begin() as conn:
+        conn.execute(
+            text("UPDATE smtp_settings SET from_address = :from_address WHERE id = 1"),
+            {"from_address": "House Bot <noreply@example.com>"},
+        )
+    dispose_engine(db)
+    saved = load_smtp_config(db)
+    assert saved is not None
+    assert saved.from_address == "noreply@example.com"
+    assert saved.from_display_name == "House Bot"
 
 
 def test_resolve_password_for_send_ignores_stored_secret_on_relay(

@@ -314,15 +314,15 @@ def send_stale_display_name_digest(
         cache_path=cache_path,
         source=source,
     )
-    message = build_outbound_message(
-        from_address=params.from_address,
-        from_display_name=params.from_display_name,
-        html_body=html_body,
-        plain_body=plain_body,
-        subject=STALE_DISPLAY_NAME_DIGEST_SUBJECT,
-        to_addresses=recipients,
-    )
     try:
+        message = build_outbound_message(
+            from_address=params.from_address,
+            from_display_name=params.from_display_name,
+            html_body=html_body,
+            plain_body=plain_body,
+            subject=STALE_DISPLAY_NAME_DIGEST_SUBJECT,
+            to_addresses=recipients,
+        )
         result = deliver_outbound_email(params, message)
     except smtplib.SMTPRecipientsRefused as exc:
         # DATA may already have been accepted for some recipients; keep the day

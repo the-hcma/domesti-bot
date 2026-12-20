@@ -53,6 +53,18 @@ def automations_visitor_mode_url(cache_path: Path | None) -> str | None:
     return _automations_tab_url(cache_path, "visitor")
 
 
+def bare_from_address(value: str) -> str:
+    """Return the mailbox from a bare or display-name From value."""
+    trimmed = value.strip()
+    if trimmed == "":
+        raise ValueError("Expected from address, got empty value")
+    _parsed_name, parsed_address = parseaddr(trimmed)
+    address = parsed_address.strip()
+    if address == "" or "@" not in address:
+        raise ValueError("Expected a bare from address")
+    return address
+
+
 def build_outbound_message(
     *,
     from_address: str,
@@ -115,12 +127,7 @@ def domesti_public_base_url(cache_path: Path | None) -> str | None:
 
 def format_from_header(*, display_name: str, from_address: str) -> str:
     """Return a ``From`` header with a display name and a bare envelope address."""
-    address = from_address.strip()
-    if address == "":
-        raise ValueError("Expected from address, got empty value")
-    parsed_name, parsed_address = parseaddr(address)
-    if parsed_name != "" or parsed_address != address or "@" not in parsed_address:
-        raise ValueError("Expected a bare from address")
+    address = bare_from_address(from_address)
     name = display_name.strip()
     if name == "":
         raise ValueError("Expected from display name, got empty value")
@@ -139,6 +146,17 @@ def format_ui_link_html(*, href: str, label: str) -> str:
 def format_ui_link_plain(*, href: str, label: str) -> str:
     """Return a plain-text UI link line."""
     return f"{label}: {href}"
+
+
+def is_bare_from_address(value: str) -> bool:
+    """True when ``value`` is a mailbox address with no display name."""
+    trimmed = value.strip()
+    try:
+        bare = bare_from_address(trimmed)
+    except ValueError:
+        return False
+    parsed_name, _parsed_address = parseaddr(trimmed)
+    return parsed_name == "" and bare == trimmed
 
 
 def load_outbound_smtp_params(cache_path: Path) -> SmtpConnectionParams | None:
