@@ -40,7 +40,7 @@ jobs:
           COMMIT_SHA: ${{ github.sha }}
         run: |
           commit_title=$(git log -1 --format='%s' "$COMMIT_SHA")
-          if echo "$commit_title" | grep -qE '^(feat|fix)(\([^)]*\))?!?:' && \
+          if grep -qE '^(feat|fix)(\([^)]*\))?!?:' <<< "$commit_title" && \
              [[ "$RELEASE_CREATED" != "true" ]] && \
              [[ -z "$RELEASE_PR" ]]; then
             echo "ERROR: Commit '$commit_title' looks releasable but release-please neither created a release nor opened/updated a release PR." >&2

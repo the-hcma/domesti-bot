@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import smtplib
+from email.utils import parseaddr
 from unittest.mock import MagicMock, patch
 
 from app.outbound_email import send_test_email
@@ -46,6 +47,7 @@ def test_send_test_email_includes_instance_dashboard_link(smtp_cls: MagicMock) -
     smtp_cls.return_value.__enter__.return_value = smtp_instance
     params = SmtpConnectionParams(
         from_address="noreply@example.com",
+        from_display_name="",
         host="localhost",
         mail_domain="example.com",
         password="",
@@ -60,15 +62,49 @@ def test_send_test_email_includes_instance_dashboard_link(smtp_cls: MagicMock) -
     )
 
     smtp_instance.send_message.assert_called_once()
-    message = smtp_instance.send_message.call_args[0][0]
+    send_args = smtp_instance.send_message.call_args
+    message = send_args[0][0]
+    assert send_args.kwargs["from_addr"] == "noreply@example.com"
     payload = message.as_string()
     assert message["Subject"] == "domesti-bot [test] SMTP configuration"
+    assert str(message["From"]).endswith("<noreply@example.com>")
+    assert "Domesti Bot" in str(message["From"])
     assert "http://192.168.0.5:8003/#/automations/mail" in payload
     assert "<a href" in payload
     plain = message.get_body(preferencelist=("plain",)).get_content()
     assert "Instance: http://192.168.0.5:8003" in plain
     assert "No live state was changed." in plain
     assert "Sent by: domesti-bot · Settings → Mail (test email)" in plain
+
+
+@patch("app.smtp_service._LoggingSMTP")
+def test_send_test_email_keeps_unicode_from_header_and_bare_envelope(
+    smtp_cls: MagicMock,
+) -> None:
+    smtp_instance = MagicMock()
+    smtp_instance.smtp_data_code = 250
+    smtp_instance.smtp_data_response = "2.0.0 Ok: queued as UTFQID"
+    smtp_instance.send_message.return_value = {}
+    smtp_cls.return_value.__enter__.return_value = smtp_instance
+    params = SmtpConnectionParams(
+        from_address="josé@example.com",
+        from_display_name="Domesti Bot (testhost)",
+        host="localhost",
+        mail_domain="example.com",
+        password="",
+        port=25,
+        username="",
+    )
+
+    send_test_email(params, to_address="ops@example.com")
+
+    smtp_instance.send_message.assert_called_once()
+    send_args = smtp_instance.send_message.call_args
+    message = send_args[0][0]
+    display_name, envelope = parseaddr(str(message["From"]))
+    assert display_name == "Domesti Bot (testhost)"
+    assert envelope == "josé@example.com"
+    assert send_args.kwargs["from_addr"] == "josé@example.com"
 
 
 @patch("app.smtp_service._LoggingSMTPSSL")
@@ -80,6 +116,7 @@ def test_send_test_email_uses_smtp_ssl_on_port_465(smtp_ssl_cls: MagicMock) -> N
     smtp_ssl_cls.return_value.__enter__.return_value = smtp_instance
     params = SmtpConnectionParams(
         from_address="noreply@example.com",
+        from_display_name="",
         host="smtp.example.com",
         mail_domain="example.com",
         password="",
@@ -106,6 +143,7 @@ def test_send_test_email_uses_starttls_on_port_587(smtp_cls: MagicMock) -> None:
     smtp_cls.return_value.__enter__.return_value = smtp_instance
     params = SmtpConnectionParams(
         from_address="noreply@example.com",
+        from_display_name="",
         host="smtp.example.com",
         mail_domain="example.com",
         password="",

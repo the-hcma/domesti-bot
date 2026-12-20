@@ -15,7 +15,7 @@ from app.api.schemas import (
 )
 from app.api.settings_routes import discovery_cache_path_from_request
 from app.db.secrets import SecretsConfigurationError
-from app.outbound_email import send_test_email
+from app.outbound_email import is_bare_from_address, send_test_email
 from app.smtp_service import SmtpConnectionParams, smtp_friendly_error
 from app.smtp_store import (
     SmtpConfigRecord,
@@ -59,6 +59,7 @@ async def put_smtp_settings(body: SmtpConfigIn, request: Request) -> SmtpConfigO
             cache_path,
             SmtpConfigSave(
                 from_address=body.from_address,
+                from_display_name=body.from_display_name,
                 host=body.host,
                 mail_domain=body.mail_domain,
                 password=body.password,
@@ -95,6 +96,7 @@ async def post_smtp_test_email(body: SmtpTestEmailIn, request: Request) -> SmtpT
     )
     params = SmtpConnectionParams(
         from_address=body.from_address.strip(),
+        from_display_name=body.from_display_name.strip(),
         host=body.host.strip(),
         mail_domain=body.mail_domain.strip(),
         password=password,
@@ -133,6 +135,7 @@ def _require_discovery_cache(request: Request) -> Path:
 def _to_schema(record: SmtpConfigRecord) -> SmtpConfigOut:
     return SmtpConfigOut(
         from_address=record.from_address,
+        from_display_name=record.from_display_name,
         host=record.host,
         last_test_recipient=record.last_test_recipient,
         mail_domain=record.mail_domain,
@@ -157,4 +160,15 @@ def _validate_smtp_body(body: SmtpConfigIn) -> None:
         raise HTTPException(
             status_code=HTTPStatus.UNPROCESSABLE_ENTITY,
             detail="Expected from address, got empty value",
+        )
+    if not is_bare_from_address(body.from_address):
+        raise HTTPException(
+            status_code=HTTPStatus.UNPROCESSABLE_ENTITY,
+            detail="Expected a bare from address",
+        )
+    display_name = body.from_display_name
+    if "\r" in display_name or "\n" in display_name:
+        raise HTTPException(
+            status_code=HTTPStatus.UNPROCESSABLE_ENTITY,
+            detail="Expected from display name without line breaks",
         )

@@ -2,12 +2,31 @@
 
 from __future__ import annotations
 
+import contextlib
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 from app.db.engine import dispose_engine
 from app.db.schema import bootstrap_schema, clear_bootstrap_cache
+from app.smtp_store import load_smtp_config
+
+
+def test_bootstrap_schema_adds_smtp_from_display_name_column(tmp_path: Path) -> None:
+    db = tmp_path / "legacy-smtp.sqlite"
+    _legacy_smtp_settings_db(db)
+    clear_bootstrap_cache()
+
+    bootstrap_schema(db)
+
+    with contextlib.closing(sqlite3.connect(db)) as conn:
+        cols = {row[1] for row in conn.execute("PRAGMA table_info(smtp_settings)")}
+    assert "from_display_name" in cols
+    saved = load_smtp_config(db)
+    assert saved is not None
+    assert saved.from_address == "noreply@example.com"
+    assert saved.from_display_name == ""
+    dispose_engine(db)
 
 
 def test_bootstrap_schema_concurrent_calls_are_idempotent(tmp_path: Path) -> None:
@@ -79,3 +98,26 @@ def _legacy_mytracks_settings_db(path: Path) -> None:
             ")"
         )
         conn.execute("INSERT INTO mytracks_settings (id, domain, updated_at) VALUES (1, 'x', 0)")
+
+
+def _legacy_smtp_settings_db(path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with contextlib.closing(sqlite3.connect(path)) as conn:
+        conn.execute(
+            "CREATE TABLE smtp_settings ("
+            "id INTEGER PRIMARY KEY, "
+            "host TEXT NOT NULL, "
+            "port INTEGER NOT NULL, "
+            "username TEXT NOT NULL DEFAULT '', "
+            "mail_domain TEXT NOT NULL, "
+            "from_address TEXT NOT NULL, "
+            "last_test_recipient TEXT, "
+            "updated_at REAL NOT NULL"
+            ")"
+        )
+        conn.execute(
+            "INSERT INTO smtp_settings "
+            "(id, host, port, username, mail_domain, from_address, last_test_recipient, updated_at) "
+            "VALUES (1, 'localhost', 25, '', 'example.com', 'noreply@example.com', NULL, 0)"
+        )
+        conn.commit()

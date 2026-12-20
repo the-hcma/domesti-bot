@@ -135,14 +135,15 @@ def _deliver_rule_email(
     params = load_outbound_smtp_params(cache_path)
     if params is None:
         raise RuleActionDispatchError("SMTP is not configured; cannot send rule notification email")
-    message = build_outbound_message(
-        from_address=params.from_address,
-        html_body=html_body,
-        plain_body=plain_body,
-        subject=subject,
-        to_addresses=recipients,
-    )
     try:
+        message = build_outbound_message(
+            from_address=params.from_address,
+            from_display_name=params.from_display_name,
+            html_body=html_body,
+            plain_body=plain_body,
+            subject=subject,
+            to_addresses=recipients,
+        )
         delivery = deliver_outbound_email(params, message)
     except Exception as exc:
         friendly = record_outbound_smtp_failure(exc, host=params.host)

@@ -345,6 +345,7 @@ class SmtpSettings(Base):
     username: Mapped[str] = mapped_column(String, nullable=False, default="")
     mail_domain: Mapped[str] = mapped_column(String, nullable=False)
     from_address: Mapped[str] = mapped_column(String, nullable=False)
+    from_display_name: Mapped[str | None] = mapped_column(String, nullable=True)
     last_test_recipient: Mapped[str | None] = mapped_column(String, nullable=True)
     updated_at: Mapped[float] = mapped_column(Float, nullable=False)
 

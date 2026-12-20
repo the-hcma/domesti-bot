@@ -723,6 +723,11 @@ def test_mail_tab_loads_smtp_settings_from_api(
         page.locator(".rules-mail-form").wait_for(state="visible", timeout=_BROWSER_INTERACTION_TIMEOUT_MS)
         host_input = page.locator(".rules-mail-form input").first
         assert host_input.input_value() == "localhost"
+        display_name = page.locator(
+            '.rules-mail-form input[placeholder="Domesti Bot (this host)"]',
+        )
+        display_name.wait_for(state="visible", timeout=_BROWSER_INTERACTION_TIMEOUT_MS)
+        assert display_name.input_value() == ""
     finally:
         context.close()
 

@@ -251,6 +251,7 @@ def test_dry_run_subject_is_marked_through_send_rule_notification_email(tmp_path
     )
     params = SmtpConnectionParams(
         from_address="bot@example.com",
+        from_display_name="",
         host="smtp.example.com",
         mail_domain="example.com",
         password="",

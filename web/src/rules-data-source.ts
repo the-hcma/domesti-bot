@@ -440,6 +440,7 @@ export class MockRulesDataSource implements RulesDataSource {
       username: cfg.username,
       mail_domain: cfg.mail_domain,
       from_address: cfg.from_address,
+      from_display_name: cfg.from_display_name,
       password_configured: cfg.password.length > 0,
       last_test_recipient: this.store.smtp_last_test_recipient,
     };
@@ -557,6 +558,7 @@ export class MockRulesDataSource implements RulesDataSource {
       password,
       mail_domain: config.mail_domain,
       from_address: config.from_address,
+      from_display_name: config.from_display_name,
     };
     const out = await this.getSmtpConfig();
     if (out === null) {

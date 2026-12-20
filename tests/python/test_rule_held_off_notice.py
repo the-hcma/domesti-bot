@@ -158,6 +158,7 @@ def test_send_rule_held_off_email_mails_the_rule_recipients_with_a_held_off_subj
     )
     params = SmtpConnectionParams(
         from_address="bot@example.com",
+        from_display_name="",
         host="smtp.example.com",
         mail_domain="example.com",
         password="",

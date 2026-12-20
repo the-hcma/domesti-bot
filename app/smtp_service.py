@@ -50,6 +50,7 @@ class SmtpDeliveryResult:
 @dataclass(frozen=True)
 class SmtpConnectionParams:
     from_address: str
+    from_display_name: str
     host: str
     mail_domain: str
     password: str
@@ -87,8 +88,13 @@ def _decode_smtp_response(raw: bytes | str) -> str:
     return raw
 
 
-def _deliver_message(smtp: smtplib.SMTP, message: EmailMessage) -> None:
-    refused = smtp.send_message(message)
+def _deliver_message(
+    smtp: smtplib.SMTP,
+    message: EmailMessage,
+    *,
+    from_address: str,
+) -> None:
+    refused = smtp.send_message(message, from_addr=from_address)
     if refused:
         raise smtplib.SMTPRecipientsRefused(refused)
 
@@ -118,7 +124,7 @@ def _send_message(
             timeout=_SMTP_TIMEOUT_S,
         ) as smtp:
             _maybe_login(smtp, params)
-            _deliver_message(smtp, message)
+            _deliver_message(smtp, message, from_address=params.from_address)
             smtp_code = smtp.smtp_data_code
             smtp_response = smtp.smtp_data_response
         return SmtpDeliveryResult(
@@ -132,7 +138,7 @@ def _send_message(
         if params.port in (587, 2525):
             smtp.starttls()
         _maybe_login(smtp, params)
-        _deliver_message(smtp, message)
+        _deliver_message(smtp, message, from_address=params.from_address)
         smtp_code = smtp.smtp_data_code
         smtp_response = smtp.smtp_data_response
     return SmtpDeliveryResult(

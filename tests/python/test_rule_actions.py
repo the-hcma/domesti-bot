@@ -3,13 +3,17 @@
 from __future__ import annotations
 
 import argparse
+from email.utils import parseaddr
 from pathlib import Path
 from typing import cast
 from unittest.mock import MagicMock, PropertyMock, patch
 
 import pytest
+from cryptography.fernet import Fernet
+from sqlalchemy import text
 
 from app.api.schemas import RuleConditionsOut, RuleDeviceActionOut, RuleOut
+from app.db.engine import dispose_engine, get_engine
 from app.device_display import DEVICE_UNRESPONSIVE_ON_LAN
 from app.device_enums import DeviceFamilyId, RuleDeviceActionType, RuleTrigger
 from app.device_manager import NotInitializedError
@@ -27,6 +31,7 @@ from app.rule_actions import (
 from app.rule_engine import DeviceUnresponsiveError
 from app.rule_notification import format_completed_at_local
 from app.smtp_service import SmtpConnectionParams, SmtpDeliveryResult
+from app.smtp_store import SmtpConfigSave, save_smtp_config
 from app.sonos_device_manager import SonosDeviceManager, SonosTransitionUnavailableError
 from app.vizio_device_manager import VizioDeviceManager
 
@@ -612,9 +617,99 @@ def test_send_rule_notification_email_includes_device_states_and_rule_link(
     assert "Sent by: domesti-bot · Rule test-rule (automation)" in plain
 
 
+def test_send_rule_notification_email_uses_saved_from_display_name(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.setenv("DOMESTI_BOT_SECRETS_KEY", Fernet.generate_key().decode("ascii"))
+    cache_path = tmp_path / "cache.sqlite"
+    save_smtp_config(
+        cache_path,
+        SmtpConfigSave(
+            from_address="noreply@example.com",
+            from_display_name="House Bot",
+            host="smtp.example.com",
+            mail_domain="example.com",
+            password=None,
+            port=25,
+            username="",
+        ),
+    )
+    rule = RuleOut(
+        conditions=RuleConditionsOut(all=[]),
+        cooldown_s=0,
+        device_actions=[],
+        enabled=True,
+        id="test-rule",
+        label="Test",
+        min_location_accuracy_m=50,
+        notification_emails=["ops@example.com"],
+        notify_on_fire=True,
+        triggers=[RuleTrigger.EDGE_TRUE],
+    )
+    delivery = SmtpDeliveryResult(
+        host="smtp.example.com",
+        port=25,
+        recipients=("ops@example.com",),
+        smtp_code=250,
+        smtp_response="2.0.0 Ok: queued as UNITTEST",
+    )
+    with patch("app.outbound_email.deliver_email_message", return_value=delivery) as deliver_mock:
+        send_rule_notification_email(cache_path, rule=rule)
+
+    message = deliver_mock.call_args[0][1]
+    display_name, envelope = parseaddr(str(message["From"]))
+    assert display_name == "House Bot"
+    assert envelope == "noreply@example.com"
+
+
+def test_send_rule_notification_email_records_operator_alert_on_unusable_from_address(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.setenv("DOMESTI_BOT_SECRETS_KEY", Fernet.generate_key().decode("ascii"))
+    cache_path = tmp_path / "cache.sqlite"
+    save_smtp_config(
+        cache_path,
+        SmtpConfigSave(
+            from_address="noreply@example.com",
+            from_display_name="House Bot",
+            host="smtp.example.com",
+            mail_domain="example.com",
+            password=None,
+            port=25,
+            username="",
+        ),
+    )
+    engine = get_engine(cache_path)
+    with engine.begin() as conn:
+        conn.execute(
+            text("UPDATE smtp_settings SET from_address = :from_address WHERE id = 1"),
+            {"from_address": "a@example.com,b@example.com"},
+        )
+    dispose_engine(cache_path)
+    operator_alert_store.clear_smtp_notification_failure()
+    rule = RuleOut(
+        conditions=RuleConditionsOut(all=[]),
+        cooldown_s=0,
+        device_actions=[],
+        enabled=True,
+        id="test-rule",
+        label="Test",
+        min_location_accuracy_m=50,
+        notification_emails=["ops@example.com"],
+        notify_on_fire=True,
+        triggers=[RuleTrigger.EDGE_TRUE],
+    )
+    with pytest.raises(RuleActionDispatchError):
+        send_rule_notification_email(cache_path, rule=rule)
+    assert operator_alert_store.current_smtp_notification_failure() is not None
+
+
 def _smtp_params() -> SmtpConnectionParams:
     return SmtpConnectionParams(
         from_address="bot@example.com",
+        from_display_name="",
         host="smtp.example.com",
         mail_domain="example.com",
         password="",
