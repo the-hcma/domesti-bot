@@ -104,6 +104,17 @@ def test_format_from_header_extracts_mailbox_from_legacy_from() -> None:
     )
 
 
+def test_format_from_header_keeps_quoted_local_part() -> None:
+    header = format_from_header(
+        display_name="Domesti Bot (tron)",
+        from_address='"a b"@example.com',
+    )
+    display_name, envelope = parseaddr(header)
+    assert header == '"Domesti Bot (tron)" <"a b"@example.com>'
+    assert display_name == "Domesti Bot (tron)"
+    assert envelope == '"a b"@example.com'
+
+
 def test_format_from_header_keeps_unicode_mailbox() -> None:
     header = format_from_header(
         display_name="Domesti Bot (tron)",

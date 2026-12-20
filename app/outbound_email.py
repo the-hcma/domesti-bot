@@ -137,7 +137,13 @@ def format_from_header(*, display_name: str, from_address: str) -> str:
     username, separator, domain = address.rpartition("@")
     if separator == "" or username == "" or domain == "":
         raise ValueError("Expected a bare from address")
-    return str(Address(display_name=name, username=username, domain=domain))
+    return str(
+        Address(
+            display_name=name,
+            username=_unquoted_local_part(username),
+            domain=domain,
+        )
+    )
 
 
 def format_ui_link_html(*, href: str, label: str) -> str:
@@ -333,3 +339,20 @@ def _safe_normalize_public_base_url(url: str) -> str | None:
             exc,
         )
         return None
+
+
+def _unquoted_local_part(username: str) -> str:
+    """Return a local part without surrounding quotes, unescaping quoted-pairs."""
+    if len(username) < 2 or username[0] != '"' or username[-1] != '"':
+        return username
+    inner = username[1:-1]
+    chars: list[str] = []
+    index = 0
+    while index < len(inner):
+        if inner[index] == "\\" and index + 1 < len(inner):
+            chars.append(inner[index + 1])
+            index += 2
+            continue
+        chars.append(inner[index])
+        index += 1
+    return "".join(chars)
