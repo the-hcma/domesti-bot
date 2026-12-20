@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from email.utils import parseaddr
 from pathlib import Path
 
 import pytest
@@ -10,7 +11,10 @@ from app.outbound_email import (
     automations_mail_url,
     automations_vacation_url,
     build_outbound_message,
+    default_from_display_name,
+    format_from_header,
     provenance_footer,
+    resolve_from_display_name,
     rule_fire_provenance_footer,
     with_instance_hash,
 )
@@ -19,13 +23,17 @@ from app.outbound_email import (
 def test_build_outbound_message_sets_headers_and_bodies() -> None:
     message = build_outbound_message(
         from_address="noreply@example.com",
+        from_display_name="Domesti Bot (testhost)",
         html_body="<p>Hello there</p>",
         plain_body="Hello there\n",
         subject="domesti-bot test subject",
         to_addresses=["ops@example.com", " alerts@example.com ", ""],
     )
     assert message["Subject"] == "domesti-bot test subject"
-    assert message["From"] == "noreply@example.com"
+    assert message["From"] == '"Domesti Bot (testhost)" <noreply@example.com>'
+    display_name, envelope = parseaddr(str(message["From"]))
+    assert display_name == "Domesti Bot (testhost)"
+    assert envelope == "noreply@example.com"
     assert message["To"] == "ops@example.com, alerts@example.com"
     plain_part = message.get_body(preferencelist=("plain",))
     assert plain_part is not None
@@ -44,6 +52,54 @@ def test_build_outbound_message_rejects_empty_recipients() -> None:
             subject="subject",
             to_addresses=["", "   "],
         )
+
+
+def test_build_outbound_message_defaults_display_name_when_unset(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("app.outbound_email.socket.gethostname", lambda: "kitchen.local")
+    message = build_outbound_message(
+        from_address="noreply@example.com",
+        html_body="<p>Hello there</p>",
+        plain_body="Hello there\n",
+        subject="domesti-bot test subject",
+        to_addresses=["ops@example.com"],
+    )
+    assert message["From"] == '"Domesti Bot (kitchen)" <noreply@example.com>'
+    _display_name, envelope = parseaddr(str(message["From"]))
+    assert envelope == "noreply@example.com"
+
+
+def test_default_from_display_name_uses_short_hostname() -> None:
+    assert default_from_display_name(hostname="tron.house.example") == "Domesti Bot (tron)"
+    assert default_from_display_name(hostname="") == "Domesti Bot (localhost)"
+
+
+def test_format_from_header_quotes_display_name_with_spaces() -> None:
+    assert (
+        format_from_header(
+            display_name="Domesti Bot (tron)",
+            from_address="noreply@example.com",
+        )
+        == '"Domesti Bot (tron)" <noreply@example.com>'
+    )
+
+
+def test_format_from_header_rejects_from_address_with_display_name() -> None:
+    with pytest.raises(ValueError, match="bare from address"):
+        format_from_header(
+            display_name="Domesti Bot (tron)",
+            from_address="Domesti Bot <noreply@example.com>",
+        )
+
+
+def test_resolve_from_display_name_uses_default_when_blank(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("app.outbound_email.socket.gethostname", lambda: "tron")
+    assert resolve_from_display_name(None) == "Domesti Bot (tron)"
+    assert resolve_from_display_name("  ") == "Domesti Bot (tron)"
+    assert resolve_from_display_name("House Bot") == "House Bot"
 
 
 def test_provenance_footer_formats_subsystem_and_trigger() -> None:

@@ -481,6 +481,10 @@ class SmtpConfigIn(BaseModel):
     """SMTP settings payload (password optional on update)."""
 
     from_address: str = Field(..., min_length=1)
+    from_display_name: str = Field(
+        default="",
+        description="Inbox display name. Empty uses Domesti Bot (<host>).",
+    )
     host: str = Field(..., min_length=1)
     mail_domain: str = Field(..., min_length=1)
     password: str | None = Field(
@@ -497,6 +501,7 @@ class SmtpConfigOut(BaseModel):
     """Stored SMTP settings without the password."""
 
     from_address: str
+    from_display_name: str
     host: str
     last_test_recipient: str | None
     mail_domain: str

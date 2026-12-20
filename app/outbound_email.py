@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import logging
 import os
+import socket
 from collections.abc import Sequence
 from email.message import EmailMessage
+from email.utils import formataddr, parseaddr
 from html import escape
 from pathlib import Path
 from urllib.parse import quote
@@ -54,6 +56,7 @@ def automations_visitor_mode_url(cache_path: Path | None) -> str | None:
 def build_outbound_message(
     *,
     from_address: str,
+    from_display_name: str = "",
     html_body: str,
     plain_body: str,
     subject: str,
@@ -65,7 +68,10 @@ def build_outbound_message(
         raise ValueError("Expected at least one recipient email address, got none")
     message = EmailMessage()
     message["Subject"] = subject
-    message["From"] = from_address
+    message["From"] = format_from_header(
+        display_name=resolve_from_display_name(from_display_name),
+        from_address=from_address,
+    )
     message["To"] = ", ".join(recipients)
     message.set_content(plain_body)
     message.add_alternative(html_body, subtype="html")
@@ -75,6 +81,15 @@ def build_outbound_message(
 def clear_outbound_smtp_failure() -> None:
     """Clear the operator SMTP-notification failure alert after a successful send."""
     operator_alert_store.clear_smtp_notification_failure()
+
+
+def default_from_display_name(*, hostname: str | None = None) -> str:
+    """Return the default inbox display name, ``Domesti Bot (<host>)``."""
+    raw_host = hostname if hostname is not None else socket.gethostname()
+    short_host = raw_host.strip().split(".", 1)[0]
+    if short_host == "":
+        short_host = "localhost"
+    return f"Domesti Bot ({short_host})"
 
 
 def deliver_outbound_email(
@@ -98,6 +113,22 @@ def domesti_public_base_url(cache_path: Path | None) -> str | None:
     return _safe_normalize_public_base_url(pair_status.domesti_public_base_url)
 
 
+def format_from_header(*, display_name: str, from_address: str) -> str:
+    """Return a ``From`` header with a display name and a bare envelope address."""
+    address = from_address.strip()
+    if address == "":
+        raise ValueError("Expected from address, got empty value")
+    parsed_name, parsed_address = parseaddr(address)
+    if parsed_name != "" or parsed_address != address or "@" not in parsed_address:
+        raise ValueError("Expected a bare from address")
+    name = display_name.strip()
+    if name == "":
+        raise ValueError("Expected from display name, got empty value")
+    if "\r" in name or "\n" in name:
+        raise ValueError("Expected from display name without line breaks")
+    return formataddr((name, address))
+
+
 def format_ui_link_html(*, href: str, label: str) -> str:
     """Return an HTML paragraph with a single anchored UI link."""
     safe_href = escape(href, quote=True)
@@ -118,6 +149,7 @@ def load_outbound_smtp_params(cache_path: Path) -> SmtpConnectionParams | None:
     password = resolve_password_for_send(cache_path, draft_password=None, host=config.host)
     return SmtpConnectionParams(
         from_address=config.from_address,
+        from_display_name=config.from_display_name,
         host=config.host,
         mail_domain=config.mail_domain,
         password=password,
@@ -142,6 +174,16 @@ def record_outbound_smtp_failure(exc: Exception, *, host: str) -> str:
     friendly = smtp_friendly_error(exc, host=host)
     operator_alert_store.record_smtp_notification_failure(message=friendly)
     return friendly
+
+
+def resolve_from_display_name(stored: str | None) -> str:
+    """Return the stored display name, or the default when unset."""
+    if stored is None:
+        return default_from_display_name()
+    trimmed = stored.strip()
+    if trimmed == "":
+        return default_from_display_name()
+    return trimmed
 
 
 def rule_fire_provenance_footer(rule_id: str, *, dry_run: bool = False) -> str:
@@ -222,6 +264,7 @@ def send_test_email(
     )
     message = build_outbound_message(
         from_address=params.from_address,
+        from_display_name=params.from_display_name,
         html_body="".join(html_lines),
         plain_body="\n".join(plain_lines) + "\n",
         subject="domesti-bot [test] SMTP configuration",

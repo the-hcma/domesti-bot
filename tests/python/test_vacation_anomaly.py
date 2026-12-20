@@ -432,6 +432,7 @@ def _settings() -> VacationModeSettingsOut:
 def _smtp_params() -> SmtpConnectionParams:
     return SmtpConnectionParams(
         from_address="noreply@example.com",
+        from_display_name="",
         host="smtp.example.com",
         mail_domain="example.com",
         password="secret",

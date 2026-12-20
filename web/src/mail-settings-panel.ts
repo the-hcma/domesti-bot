@@ -63,6 +63,7 @@ function formatMailError(err: unknown): string {
 
 function configToForm(config: SmtpConfigOut | null): {
   from_address: string;
+  from_display_name: string;
   host: string;
   mail_domain: string;
   port: number;
@@ -78,6 +79,7 @@ function configToForm(config: SmtpConfigOut | null): {
     username: config?.username ?? "",
     mail_domain: mailDomain,
     from_address: config?.from_address ?? "",
+    from_display_name: config?.from_display_name ?? "",
   };
 }
 
@@ -168,6 +170,22 @@ export async function mountMailSettingsPanel(
     createLabeledField(createFieldLabel("From address"), fromInput),
   );
 
+  const displayNameInput = document.createElement("input");
+  displayNameInput.type = "text";
+  displayNameInput.autocomplete = "off";
+  displayNameInput.placeholder = "Domesti Bot (this host)";
+  displayNameInput.value = defaults.from_display_name;
+  appendLabeledField(
+    form,
+    createFieldLabel("From display name", {
+      detail:
+        "Name shown in the inbox. Leave blank to use Domesti Bot and this host. "
+        + "The From address stays a bare mailbox address.",
+      example: "Domesti Bot (tron)",
+    }),
+    displayNameInput,
+  );
+
   const usernameInput = document.createElement("input");
   usernameInput.type = "text";
   usernameInput.autocomplete = "off";
@@ -242,13 +260,14 @@ export async function mountMailSettingsPanel(
     password: passwordInput.value === "" ? null : passwordInput.value,
     mail_domain: domainInput.value.trim(),
     from_address: fromInput.value.trim(),
+    from_display_name: displayNameInput.value.trim(),
   });
 
   const markDirty = (): void => {
     testPassed = false;
     syncSaveEnabled();
   };
-  for (const el of [hostInput, portSelect, usernameInput, passwordInput]) {
+  for (const el of [hostInput, portSelect, usernameInput, passwordInput, displayNameInput]) {
     el.addEventListener("input", markDirty);
     el.addEventListener("change", markDirty);
   }

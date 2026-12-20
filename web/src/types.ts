@@ -716,6 +716,8 @@ export interface SmtpConfigIn {
   /** Mail domain for default From address (e.g. ``hcma.info``). */
   mail_domain: string;
   from_address: string;
+  /** Inbox display name. Empty uses the server default ``Domesti Bot (<host>)``. */
+  from_display_name: string;
 }
 
 export interface SmtpConfigOut {
@@ -724,6 +726,7 @@ export interface SmtpConfigOut {
   username: string;
   mail_domain: string;
   from_address: string;
+  from_display_name: string;
   password_configured: boolean;
   last_test_recipient: string | null;
 }

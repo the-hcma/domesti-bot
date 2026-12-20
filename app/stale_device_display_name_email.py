@@ -316,6 +316,7 @@ def send_stale_display_name_digest(
     )
     message = build_outbound_message(
         from_address=params.from_address,
+        from_display_name=params.from_display_name,
         html_body=html_body,
         plain_body=plain_body,
         subject=STALE_DISPLAY_NAME_DIGEST_SUBJECT,

@@ -28,6 +28,7 @@ export interface MockSmtpConfig {
   password: string;
   mail_domain: string;
   from_address: string;
+  from_display_name: string;
 }
 
 export interface MockUsersSync {

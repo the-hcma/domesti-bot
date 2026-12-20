@@ -412,6 +412,10 @@ Examples:
 
 Prefer :func:`app.outbound_email.provenance_footer` (and related helpers in :mod:`app.outbound_email`) so footers stay consistent. The SMTP `From:` address is **not** sufficient provenance.
 
+### From display name
+
+Send every message as `"Domesti Bot (<host>)" <from_address>` unless the operator saved a different display name. Keep `from_address` as a bare envelope address. The display name is a separate SMTP setting (`from_display_name`); when it is unset, default it to `Domesti Bot (<host>)` using the short hostname. A relay may rewrite the mailbox address to its own identity and still keep the display name, which is why the inbox line needs that name. Format the header with :func:`app.outbound_email.format_from_header` via :func:`app.outbound_email.build_outbound_message`, and pass the bare `from_address` as the SMTP envelope sender.
+
 ### Instance URL and deep links
 
 When a stable public base URL is known (`DOMESTI_PUBLIC_BASE_URL`, My Tracks pair `domesti_public_base_url`, or the live UI origin for Settings tests), include:

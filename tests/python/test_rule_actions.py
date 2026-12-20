@@ -615,6 +615,7 @@ def test_send_rule_notification_email_includes_device_states_and_rule_link(
 def _smtp_params() -> SmtpConnectionParams:
     return SmtpConnectionParams(
         from_address="bot@example.com",
+        from_display_name="",
         host="smtp.example.com",
         mail_domain="example.com",
         password="",

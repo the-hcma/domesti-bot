@@ -24,6 +24,7 @@ _SMTP_SETTINGS_ID = 1
 @dataclass(frozen=True)
 class SmtpConfigRecord:
     from_address: str
+    from_display_name: str
     host: str
     last_test_recipient: str | None
     mail_domain: str
@@ -35,6 +36,7 @@ class SmtpConfigRecord:
 @dataclass(frozen=True)
 class SmtpConfigSave:
     from_address: str
+    from_display_name: str
     host: str
     mail_domain: str
     password: str | None
@@ -60,8 +62,10 @@ def load_smtp_config(path: Path) -> SmtpConfigRecord | None:
         row = session.get(SmtpSettings, _SMTP_SETTINGS_ID)
         if row is None:
             return None
+        stored_display_name = row.from_display_name or ""
         return SmtpConfigRecord(
             from_address=row.from_address,
+            from_display_name=stored_display_name.strip(),
             host=row.host,
             last_test_recipient=row.last_test_recipient,
             mail_domain=row.mail_domain,
@@ -124,6 +128,7 @@ def save_smtp_config(path: Path, config: SmtpConfigSave) -> SmtpConfigRecord:
                 username=config.username.strip(),
                 mail_domain=config.mail_domain.strip(),
                 from_address=config.from_address.strip(),
+                from_display_name=_stored_display_name(config.from_display_name),
                 last_test_recipient=None,
                 updated_at=now,
             )
@@ -134,6 +139,7 @@ def save_smtp_config(path: Path, config: SmtpConfigSave) -> SmtpConfigRecord:
             row.username = config.username.strip()
             row.mail_domain = config.mail_domain.strip()
             row.from_address = config.from_address.strip()
+            row.from_display_name = _stored_display_name(config.from_display_name)
             row.updated_at = now
 
     discovery_write(path, _write)
@@ -157,3 +163,10 @@ def smtp_send_ready(record: SmtpConfigRecord | None) -> bool:
     if record.username.strip() == "":
         return True
     return record.password_configured
+
+
+def _stored_display_name(value: str) -> str | None:
+    trimmed = value.strip()
+    if trimmed == "":
+        return None
+    return trimmed

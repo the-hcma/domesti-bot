@@ -46,6 +46,7 @@ def test_send_test_email_includes_instance_dashboard_link(smtp_cls: MagicMock) -
     smtp_cls.return_value.__enter__.return_value = smtp_instance
     params = SmtpConnectionParams(
         from_address="noreply@example.com",
+        from_display_name="",
         host="localhost",
         mail_domain="example.com",
         password="",
@@ -60,9 +61,13 @@ def test_send_test_email_includes_instance_dashboard_link(smtp_cls: MagicMock) -
     )
 
     smtp_instance.send_message.assert_called_once()
-    message = smtp_instance.send_message.call_args[0][0]
+    send_args = smtp_instance.send_message.call_args
+    message = send_args[0][0]
+    assert send_args.kwargs["from_addr"] == "noreply@example.com"
     payload = message.as_string()
     assert message["Subject"] == "domesti-bot [test] SMTP configuration"
+    assert str(message["From"]).endswith("<noreply@example.com>")
+    assert "Domesti Bot" in str(message["From"])
     assert "http://192.168.0.5:8003/#/automations/mail" in payload
     assert "<a href" in payload
     plain = message.get_body(preferencelist=("plain",)).get_content()
@@ -80,6 +85,7 @@ def test_send_test_email_uses_smtp_ssl_on_port_465(smtp_ssl_cls: MagicMock) -> N
     smtp_ssl_cls.return_value.__enter__.return_value = smtp_instance
     params = SmtpConnectionParams(
         from_address="noreply@example.com",
+        from_display_name="",
         host="smtp.example.com",
         mail_domain="example.com",
         password="",
@@ -106,6 +112,7 @@ def test_send_test_email_uses_starttls_on_port_587(smtp_cls: MagicMock) -> None:
     smtp_cls.return_value.__enter__.return_value = smtp_instance
     params = SmtpConnectionParams(
         from_address="noreply@example.com",
+        from_display_name="",
         host="smtp.example.com",
         mail_domain="example.com",
         password="",

@@ -10,6 +10,7 @@ from cryptography.fernet import Fernet
 from app.smtp_store import (
     SmtpConfigRecord,
     SmtpConfigSave,
+    load_smtp_config,
     resolve_password_for_send,
     save_smtp_config,
     smtp_send_ready,
@@ -19,6 +20,7 @@ from app.smtp_store import (
 def test_smtp_send_ready_accepts_unauthenticated_relay_without_password() -> None:
     record = SmtpConfigRecord(
         from_address="domestibot-noreply@db.hcma.info",
+        from_display_name="",
         host="localhost",
         last_test_recipient="ops@hcma.info",
         mail_domain="db.hcma.info",
@@ -32,6 +34,7 @@ def test_smtp_send_ready_accepts_unauthenticated_relay_without_password() -> Non
 def test_smtp_send_ready_requires_password_when_username_set() -> None:
     record = SmtpConfigRecord(
         from_address="domestibot-noreply@hcma.info",
+        from_display_name="",
         host="smtp.example.com",
         last_test_recipient=None,
         mail_domain="hcma.info",
@@ -43,6 +46,7 @@ def test_smtp_send_ready_requires_password_when_username_set() -> None:
 
     with_password = SmtpConfigRecord(
         from_address=record.from_address,
+        from_display_name="",
         host=record.host,
         last_test_recipient=record.last_test_recipient,
         mail_domain=record.mail_domain,
@@ -68,6 +72,7 @@ def test_resolve_password_for_send_ignores_stored_secret_on_relay(
         db,
         SmtpConfigSave(
             from_address="domestibot-noreply@hcma.info",
+            from_display_name="",
             host="localhost",
             mail_domain="hcma.info",
             password="stale-secret",
@@ -76,3 +81,27 @@ def test_resolve_password_for_send_ignores_stored_secret_on_relay(
         ),
     )
     assert resolve_password_for_send(db, draft_password=None, host="localhost") == ""
+
+
+def test_save_smtp_config_round_trips_from_display_name(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.setenv("DOMESTI_BOT_SECRETS_KEY", Fernet.generate_key().decode("ascii"))
+    db = tmp_path / "ui.sqlite"
+    save_smtp_config(
+        db,
+        SmtpConfigSave(
+            from_address="noreply@example.com",
+            from_display_name="Domesti Bot (testhost)",
+            host="localhost",
+            mail_domain="example.com",
+            password=None,
+            port=25,
+            username="",
+        ),
+    )
+    saved = load_smtp_config(db)
+    assert saved is not None
+    assert saved.from_display_name == "Domesti Bot (testhost)"
+    assert saved.from_address == "noreply@example.com"
