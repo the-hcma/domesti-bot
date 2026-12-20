@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from email import policy
+from email.parser import BytesParser
 from email.utils import parseaddr
 from pathlib import Path
 
@@ -69,6 +71,24 @@ def test_build_outbound_message_defaults_display_name_when_unset(
     )
     assert message["From"] == '"Domesti Bot (kitchen)" <noreply@example.com>'
     _display_name, envelope = parseaddr(str(message["From"]))
+    assert envelope == "noreply@example.com"
+
+
+def test_build_outbound_message_encodes_unicode_display_name() -> None:
+    message = build_outbound_message(
+        from_address="noreply@example.com",
+        from_display_name="José Bot (tron)",
+        html_body="<p>Hello there</p>",
+        plain_body="Hello there\n",
+        subject="domesti-bot test subject",
+        to_addresses=["ops@example.com"],
+    )
+    raw = message.as_bytes()
+    header_block = raw.split(b"\r\n\r\n", 1)[0]
+    assert header_block.isascii()
+    parsed = BytesParser(policy=policy.default).parsebytes(raw)
+    display_name, envelope = parseaddr(str(parsed["From"]))
+    assert display_name == "José Bot (tron)"
     assert envelope == "noreply@example.com"
 
 
