@@ -134,16 +134,16 @@ def format_from_header(*, display_name: str, from_address: str) -> str:
         raise ValueError("Expected from display name, got empty value")
     if "\r" in name or "\n" in name:
         raise ValueError("Expected from display name without line breaks")
-    username, separator, domain = address.rpartition("@")
-    if separator == "" or username == "" or domain == "":
-        raise ValueError("Expected a bare from address")
-    return str(
+    formatted = str(
         Address(
             display_name=name,
-            username=_unquoted_local_part(username),
-            domain=domain,
+            addr_spec=_FROM_HEADER_PLACEHOLDER_ADDRESS,
         )
     )
+    suffix = f"<{_FROM_HEADER_PLACEHOLDER_ADDRESS}>"
+    if not formatted.endswith(suffix):
+        raise ValueError("Expected a formatted from display name")
+    return f"{formatted[: -len(suffix)]}<{address}>"
 
 
 def format_ui_link_html(*, href: str, label: str) -> str:
@@ -319,6 +319,9 @@ def with_instance_hash(base_url: str, hash_path: str) -> str:
     return f"{base}/{path}"
 
 
+_FROM_HEADER_PLACEHOLDER_ADDRESS = "noreply@example.com"
+
+
 def _automations_tab_url(cache_path: Path | None, tab: str) -> str | None:
     base = domesti_public_base_url(cache_path)
     if base is None:
@@ -339,20 +342,3 @@ def _safe_normalize_public_base_url(url: str) -> str | None:
             exc,
         )
         return None
-
-
-def _unquoted_local_part(username: str) -> str:
-    """Return a local part without surrounding quotes, unescaping quoted-pairs."""
-    if len(username) < 2 or username[0] != '"' or username[-1] != '"':
-        return username
-    inner = username[1:-1]
-    chars: list[str] = []
-    index = 0
-    while index < len(inner):
-        if inner[index] == "\\" and index + 1 < len(inner):
-            chars.append(inner[index + 1])
-            index += 2
-            continue
-        chars.append(inner[index])
-        index += 1
-    return "".join(chars)
