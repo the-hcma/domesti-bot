@@ -104,6 +104,17 @@ def test_format_from_header_extracts_mailbox_from_legacy_from() -> None:
     )
 
 
+def test_format_from_header_keeps_unicode_mailbox() -> None:
+    header = format_from_header(
+        display_name="Domesti Bot (tron)",
+        from_address="josé@example.com",
+    )
+    display_name, envelope = parseaddr(header)
+    assert header == '"Domesti Bot (tron)" <josé@example.com>'
+    assert display_name == "Domesti Bot (tron)"
+    assert envelope == "josé@example.com"
+
+
 def test_format_from_header_rejects_line_breaks_in_display_name() -> None:
     with pytest.raises(ValueError, match="line breaks"):
         format_from_header(

@@ -6,8 +6,9 @@ import logging
 import os
 import socket
 from collections.abc import Sequence
+from email.headerregistry import Address
 from email.message import EmailMessage
-from email.utils import formataddr, parseaddr
+from email.utils import parseaddr
 from html import escape
 from pathlib import Path
 from urllib.parse import quote
@@ -133,7 +134,10 @@ def format_from_header(*, display_name: str, from_address: str) -> str:
         raise ValueError("Expected from display name, got empty value")
     if "\r" in name or "\n" in name:
         raise ValueError("Expected from display name without line breaks")
-    return formataddr((name, address))
+    username, separator, domain = address.rpartition("@")
+    if separator == "" or username == "" or domain == "":
+        raise ValueError("Expected a bare from address")
+    return str(Address(display_name=name, username=username, domain=domain))
 
 
 def format_ui_link_html(*, href: str, label: str) -> str:
