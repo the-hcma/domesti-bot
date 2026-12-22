@@ -196,6 +196,27 @@ jobs:
       - name: Workflow Lint (actionlint)
         run: bash .github/ci/workflow-lint
 
+  desloppify:
+    name: Desloppify
+    needs: guard
+    if: needs.guard.outputs.skip != 'true' && github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: the-hcma/repository-helpers/actions/setup-tmp-layout@bfee0e1f2d682e83c6207a0d6a0f7feefa576fd8
+      - name: Desloppify ratchet
+        env:
+          DESLOPPIFY_BASE: ${{ github.event.pull_request.base.sha || '' }}
+          DESLOPPIFY_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: bash .github/ci/desloppify
+
   secret-scan:
     name: Secret Scan
     needs: guard
