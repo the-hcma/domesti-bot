@@ -1,0 +1,3 @@
+{
+  "excludes": [".github/ci/desloppify", ".github/ci/secret-scan"]
+}
