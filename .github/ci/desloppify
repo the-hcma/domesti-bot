@@ -1019,7 +1019,7 @@ raise SystemExit(0 if isinstance(total, int) and not isinstance(total, bool) and
 # the plugin hides a missing one (the scan reads the files and reports nothing), so a green run would
 # not mean the tool ran. Fails naming the tool. Other languages' tools are reported by desloppify itself.
 ci_desloppify_require_tools() {
-  local cd_lang cd_sc_dir cd_sc_found
+  local cd_lang cd_sc_dir cd_sc_found cd_sc_ver cd_sc_pin cd_sc_want cd_sc_here cd_sc_lib cd_sc_leaf
   for cd_lang in "$@"; do
     if [[ "$cd_lang" == 'bash' ]] && cd_sc_found="$(command -v shellcheck 2>/dev/null)" && [[ "$cd_sc_found" != /* ]]; then
       # Found through a relative PATH entry: it stops resolving once the scan enters a staged tree or a base
@@ -1029,12 +1029,35 @@ ci_desloppify_require_tools() {
       export PATH
     fi
     if [[ "$cd_lang" == 'bash' ]] && ! command -v shellcheck >/dev/null 2>&1; then
-      # The pre-PR shellcheck job installs its pinned binary here without touching the PATH of other jobs.
+      # The pre-PR shellcheck job installs the pin under <bin-dir>/<version> and an override under
+      # <bin-dir>/override-<version> (#1024). The unversioned cache root is never a fallback.
       cd_sc_dir="${CI_SHELLCHECK_BIN_DIR:-${HOME:-}/.cache/repository-helpers/bin}"
-      if [[ -x "${cd_sc_dir}/shellcheck" ]]; then
+      cd_sc_ver="${SHELLCHECK_VERSION:-}"
+      cd_sc_pin=''
+      cd_sc_here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+      for cd_sc_lib in "${cd_sc_here}/shellcheck" "${cd_sc_here}/ci-shellcheck"; do
+        [[ -f "$cd_sc_lib" ]] || continue
+        cd_sc_pin="$(sed -n "s/^ci_shellcheck_version='\\(.*\\)'/\\1/p" "$cd_sc_lib" | head -n1)"
+        [[ -n "$cd_sc_pin" ]] && break
+      done
+      [[ -n "$cd_sc_ver" ]] || cd_sc_ver="$cd_sc_pin"
+      cd_sc_want=''
+      if [[ -n "$cd_sc_ver" && -n "$cd_sc_pin" && "$cd_sc_ver" != "$cd_sc_pin" ]]; then
+        cd_sc_want="${cd_sc_dir}/override-${cd_sc_ver}"
+      elif [[ -n "$cd_sc_ver" && -z "$cd_sc_pin" && -n "${SHELLCHECK_VERSION:-}" \
+        && -x "${cd_sc_dir}/override-${cd_sc_ver}/shellcheck" ]]; then
+        # No pin source: an explicit SHELLCHECK_VERSION installs under override-<version>.
+        cd_sc_want="${cd_sc_dir}/override-${cd_sc_ver}"
+      elif [[ -n "$cd_sc_ver" ]]; then
+        cd_sc_want="${cd_sc_dir}/${cd_sc_ver}"
+      fi
+      # An override is the selected directory name, not an ancestor such as override-job.
+      cd_sc_leaf="${cd_sc_want##*/}"
+      if [[ -n "$cd_sc_want" && -x "${cd_sc_want}/shellcheck" ]] \
+        && { [[ "$cd_sc_leaf" == override-* ]] || [[ -f "${cd_sc_want}/.verified" ]]; }; then
         # Absolute, because a scan changes directory (a staged tree) and a relative PATH entry would stop
         # pointing at the binary that passed this check.
-        cd_sc_dir="$(cd "$cd_sc_dir" && pwd)"
+        cd_sc_dir="$(cd "$cd_sc_want" && pwd)"
         PATH="${cd_sc_dir}:${PATH}"
         export PATH
       fi
