@@ -1019,7 +1019,7 @@ raise SystemExit(0 if isinstance(total, int) and not isinstance(total, bool) and
 # the plugin hides a missing one (the scan reads the files and reports nothing), so a green run would
 # not mean the tool ran. Fails naming the tool. Other languages' tools are reported by desloppify itself.
 ci_desloppify_require_tools() {
-  local cd_lang cd_sc_dir cd_sc_found cd_sc_ver cd_sc_pin cd_sc_want cd_sc_here cd_sc_lib cd_sc_leaf
+  local cd_lang cd_sc_dir cd_sc_found cd_sc_ver cd_sc_pin cd_sc_want cd_sc_here cd_sc_lib cd_sc_override
   for cd_lang in "$@"; do
     if [[ "$cd_lang" == 'bash' ]] && cd_sc_found="$(command -v shellcheck 2>/dev/null)" && [[ "$cd_sc_found" != /* ]]; then
       # Found through a relative PATH entry: it stops resolving once the scan enters a staged tree or a base
@@ -1042,19 +1042,20 @@ ci_desloppify_require_tools() {
       done
       [[ -n "$cd_sc_ver" ]] || cd_sc_ver="$cd_sc_pin"
       cd_sc_want=''
+      cd_sc_override=0
       if [[ -n "$cd_sc_ver" && -n "$cd_sc_pin" && "$cd_sc_ver" != "$cd_sc_pin" ]]; then
         cd_sc_want="${cd_sc_dir}/override-${cd_sc_ver}"
+        cd_sc_override=1
       elif [[ -n "$cd_sc_ver" && -z "$cd_sc_pin" && -n "${SHELLCHECK_VERSION:-}" \
         && -x "${cd_sc_dir}/override-${cd_sc_ver}/shellcheck" ]]; then
         # No pin source: an explicit SHELLCHECK_VERSION installs under override-<version>.
         cd_sc_want="${cd_sc_dir}/override-${cd_sc_ver}"
+        cd_sc_override=1
       elif [[ -n "$cd_sc_ver" ]]; then
         cd_sc_want="${cd_sc_dir}/${cd_sc_ver}"
       fi
-      # An override is the selected directory name, not an ancestor such as override-job.
-      cd_sc_leaf="${cd_sc_want##*/}"
       if [[ -n "$cd_sc_want" && -x "${cd_sc_want}/shellcheck" ]] \
-        && { [[ "$cd_sc_leaf" == override-* ]] || [[ -f "${cd_sc_want}/.verified" ]]; }; then
+        && { (( cd_sc_override == 1 )) || [[ -f "${cd_sc_want}/.verified" ]]; }; then
         # Absolute, because a scan changes directory (a staged tree) and a relative PATH entry would stop
         # pointing at the binary that passed this check.
         cd_sc_dir="$(cd "$cd_sc_want" && pwd)"
