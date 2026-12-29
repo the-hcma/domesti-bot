@@ -1890,15 +1890,18 @@ class RuleEvaluator:
                     self._refresh_astronomical_schedules_for_new_day()
                     self._refresh_local_time_window_schedules_for_new_day()
                     self._refresh_after_local_time_schedules_for_new_day()
-                    await self._evaluate_scheduled_rules()
                     timezone = ZoneInfo(load_settings_location().timezone)
                     ctx = await self._build_evaluation_context(
                         now=datetime.fromtimestamp(self._now_fn(), tz=timezone),
                     )
+                    # Advance the latch before any rule is judged, so a due turn-on neither runs just before the
+                    # latch arms nor is held by a stale armed row after someone is back. The mail goes out from a
+                    # background task, so SMTP never holds this lock.
+                    await self._tick_vacation_mode(ctx, now=self._now_fn(), defer_email=True)
+                    await self._evaluate_scheduled_rules()
                     self._sync_all_device_dwell_streaks(ctx, self._now_fn())
                     await self._maybe_process_device_dwell_satisfied()
                     await self._maybe_request_locations_for_deferred_edges()
-                    await self._tick_vacation_mode(ctx, now=self._now_fn())
                 await self._maybe_send_stale_display_name_digest()
             except asyncio.CancelledError:
                 raise

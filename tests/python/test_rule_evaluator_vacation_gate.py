@@ -58,10 +58,15 @@ def _rule(
     triggers: list[RuleTrigger] | None = None,
     with_action: bool = True,
     dry_run: bool = False,
+    schedule_cron: str | None = None,
+    empty_conditions: bool = False,
 ) -> RuleOut:
     return RuleOut(
+        schedule_cron=schedule_cron,
         conditions=RuleConditionsOut(
-            all=[
+            all=[]
+            if empty_conditions
+            else [
                 AfterSunsetCondition(type="after_sunset", offset_minutes=-25, window_end="midnight"),
                 *(
                     [
@@ -406,19 +411,24 @@ def test_tick_defers_the_transition_email_until_asked(
 
 
 @pytest.mark.asyncio
-async def test_arrival_sends_the_disarm_mail_from_a_background_task_and_close_waits_for_it(
+async def test_arrival_rule_does_not_wait_for_a_slow_disarm_mail_and_close_waits_for_it(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """An arrival through ``on_location_update`` runs the arrival rule and still sends the disarm mail."""
+    """The light turns on while the disarm mail is still blocked in SMTP; close() holds until it is delivered."""
+    import asyncio
+    import threading
+
     from app import vacation_mode
 
+    release = threading.Event()
     sent: list[bool] = []
-    monkeypatch.setattr(
-        vacation_mode,
-        "send_vacation_mode_transition_email",
-        lambda *args, **kwargs: sent.append(kwargs["armed"]),
-    )
+
+    def _slow_send(*args: object, **kwargs: Any) -> None:
+        assert release.wait(timeout=10.0)
+        sent.append(kwargs["armed"])
+
+    monkeypatch.setattr(vacation_mode, "send_vacation_mode_transition_email", _slow_send)
     rule = _rule()
     fixture = _build(tmp_path, monkeypatch, rule, armed=True)
     settings = VacationModeSettingsOut(
@@ -432,10 +442,48 @@ async def test_arrival_sends_the_disarm_mail_from_a_background_task_and_close_wa
     monkeypatch.setattr("app.rule_evaluator.load_vacation_mode_settings", lambda: settings)
     _arrive(fixture)
     evaluator = fixture["evaluator"]
-    await evaluator.on_location_update("henrique")
-    await evaluator.close()
-    assert fixture["device"].calls == ["on"]
+    try:
+        await asyncio.wait_for(evaluator.on_location_update("henrique"), timeout=5.0)
+        assert fixture["device"].calls == ["on"]
+        assert sent == []
+        closing = asyncio.create_task(evaluator.close())
+        await asyncio.sleep(0.2)
+        assert not closing.done()
+    finally:
+        release.set()
+    await asyncio.wait_for(closing, timeout=5.0)
     assert sent == [False]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("opted_in", "expected_calls"), [(False, []), (True, ["on"])])
+async def test_scheduler_path_holds_a_turn_on_rule_while_armed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    opted_in: bool,
+    expected_calls: list[str],
+) -> None:
+    """Through ``_evaluate_scheduled_rules``: no action, the vacation status, no fire bookkeeping; opted in runs."""
+    rule = _rule(
+        triggers=[RuleTrigger.SCHEDULED],
+        schedule_cron="0 * * * *",
+        empty_conditions=True,
+        run_during_vacation=opted_in,
+    )
+    fixture = _build(tmp_path, monkeypatch, rule, armed=True)
+    evaluator = fixture["evaluator"]
+    await evaluator._evaluate_scheduled_rules()
+    fixture["clock"]["now"] += 3700.0
+    await evaluator._evaluate_scheduled_rules()
+    assert fixture["device"].calls == expected_calls
+    status = evaluator._rule_state[rule.id]
+    if opted_in:
+        assert status.last_fired_at is not None
+    else:
+        assert status.last_skip_reason == RULE_SKIP_REASON_VACATION_MODE
+        assert status.last_fired_at is None
+        assert status.next_evaluate_at is not None
+        assert status.next_evaluate_at > fixture["clock"]["now"]
 
 
 @pytest.mark.asyncio

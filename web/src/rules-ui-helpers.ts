@@ -390,7 +390,7 @@ export function appendRuleLastMetLine(
   }
 }
 
-/** Show why a fired rule left devices alone (visitor mode), when its last fire skipped any. */
+/** Show why a rule left devices alone (visitor mode on a fire, or vacation mode holding it), when it did. */
 export function appendRuleSkipDetail(
   parent: HTMLElement,
   rule: {
@@ -399,7 +399,8 @@ export function appendRuleSkipDetail(
   },
 ): void {
   if (
-    rule.last_skip_reason !== RuleSkipReason.VisitorMode ||
+    (rule.last_skip_reason !== RuleSkipReason.VisitorMode &&
+      rule.last_skip_reason !== RuleSkipReason.VacationMode) ||
     rule.last_skip_detail == null ||
     rule.last_skip_detail === ""
   ) {
