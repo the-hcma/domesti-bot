@@ -228,6 +228,24 @@ def _arrive(fixture: dict[str, Any]) -> None:
     )
 
 
+def test_a_rule_woken_by_an_arrival_edge_is_never_held(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The latch has its own accuracy limit; an enter edge that outruns it must not be held and lost."""
+    from app.rule_evaluator import GeofenceTransition
+
+    rule = _rule()
+    fixture = _build(tmp_path, monkeypatch, rule, armed=True)
+    evaluator = fixture["evaluator"]
+    assert evaluator._skip_for_vacation_mode(rule, log_user_ids="henrique", transitions={"house": GeofenceTransition()})
+    assert not evaluator._skip_for_vacation_mode(
+        rule,
+        log_user_ids="henrique",
+        transitions={"house": GeofenceTransition(entered=True)},
+    )
+
+
 @pytest.mark.parametrize(
     ("rule_kwargs", "armed", "enabled", "held"),
     [
@@ -411,4 +429,46 @@ async def test_arrival_sends_the_disarm_mail_from_a_background_task_and_close_wa
     await evaluator.on_location_update("henrique")
     await evaluator.close()
     assert fixture["device"].calls == ["on"]
+    assert sent == [False]
+
+
+@pytest.mark.asyncio
+async def test_cancelled_location_update_still_sends_the_persisted_transition_mail(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """If shutdown cancels the caller after the worker persisted the disarm, the mail is still sent."""
+    import asyncio
+
+    from app import vacation_mode
+
+    sent: list[bool] = []
+    monkeypatch.setattr(
+        vacation_mode,
+        "send_vacation_mode_transition_email",
+        lambda *args, **kwargs: sent.append(kwargs["armed"]),
+    )
+    rule = _rule()
+    fixture = _build(tmp_path, monkeypatch, rule, armed=True)
+    settings = VacationModeSettingsOut(
+        enabled=True,
+        hysteresis_s=1800.0,
+        min_distance_m=80000.0,
+        notification_emails=["ops@example.com"],
+        notify_on_transition=True,
+        user_ids=["henrique"],
+    )
+    monkeypatch.setattr("app.rule_evaluator.load_vacation_mode_settings", lambda: settings)
+    _arrive(fixture)
+    evaluator = fixture["evaluator"]
+    ctx = await evaluator._build_evaluation_context(
+        now=datetime.fromtimestamp(fixture["clock"]["now"], tz=ZoneInfo("UTC")),
+    )
+    caller = asyncio.create_task(evaluator._tick_vacation_mode(ctx, now=fixture["clock"]["now"], defer_email=True))
+    await asyncio.sleep(0)
+    caller.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await caller
+    await evaluator.close()
+    assert load_vacation_mode_state(fixture["db"]).armed is False
     assert sent == [False]

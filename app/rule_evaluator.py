@@ -1547,7 +1547,7 @@ class RuleEvaluator:
         transitions: dict[str, GeofenceTransition],
         trigger_device_display: str | None = None,
     ) -> None:
-        if self._skip_for_vacation_mode(rule, log_user_ids=log_user_ids):
+        if self._skip_for_vacation_mode(rule, log_user_ids=log_user_ids, transitions=transitions):
             return
         runtime = self._rule_state.setdefault(rule.id, _RuleRuntimeState())
         started = time.monotonic()
@@ -1963,16 +1963,26 @@ class RuleEvaluator:
             # deferred-action drain after the actions already ran and before their rows are deleted.
             _LOGGER.exception("[rules] could not store visitor-mode skip status rule_id=%s", rule_id)
 
-    def _skip_for_vacation_mode(self, rule: RuleOut, *, log_user_ids: str) -> bool:
+    def _skip_for_vacation_mode(
+        self,
+        rule: RuleOut,
+        *,
+        log_user_ids: str,
+        transitions: dict[str, GeofenceTransition] | None = None,
+    ) -> bool:
         """Return whether the armed vacation latch keeps ``rule`` from firing, and record why.
 
         Only a rule with a turn-on, resume or open device action is held (an alert rule, or one that only turns
         things off, still runs), a dry run changes no device and is never held, and a rule with
         ``run_during_vacation`` is never held. Nothing about the rule's
-        cooldown or daily cap is consumed, so it fires normally once the latch disarms. A failure to read the
+        cooldown or daily cap is consumed, so it fires normally once the latch disarms. A rule woken by someone
+        entering a geofence is never held: an arrival means the house is not empty, even when the latch (which has
+        its own accuracy limit) has not disarmed yet, and the arrival edge is not replayed later. A failure to read the
         latch or its settings fails open (the rule runs) and is logged.
         """
         if rule.run_during_vacation or rule.dry_run or self._cache_path is None:
+            return False
+        if transitions and any(transition.entered for transition in transitions.values()):
             return False
         if not any(action.action.direction() == RuleActionDirection.ON for action in rule.device_actions):
             return False
@@ -2076,6 +2086,37 @@ class RuleEvaluator:
         except Exception:
             _LOGGER.exception("[vacation] failed to load vacation_mode settings")
             return
+        if not defer_email:
+            try:
+                await asyncio.to_thread(
+                    tick_vacation_mode,
+                    cache_path,
+                    ctx=ctx,
+                    now=now,
+                    settings=settings,
+                )
+            except Exception:
+                _LOGGER.exception("[vacation] latch tick failed")
+            return
+        # The tick and its mail run as one task that is tracked before the first await, so a cancelled caller
+        # (shutdown) cannot lose a transition the worker already persisted, and close() waits for it. The caller
+        # waits only for the tick, never for SMTP.
+        ticked: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        operation = asyncio.create_task(self._tick_then_email(cache_path, ctx, now, settings, ticked))
+        self._vacation_email_tasks.add(operation)
+        operation.add_done_callback(self._vacation_email_tasks.discard)
+        await ticked
+
+    async def _tick_then_email(
+        self,
+        cache_path: Path,
+        ctx: RuleEvaluationContext,
+        now: float,
+        settings: VacationModeSettingsOut,
+        ticked: asyncio.Future[None],
+    ) -> None:
+        """Run one latch tick without mail, release ``ticked``, then send the transition mail if there was one."""
+        result: VacationModeTickResult | None = None
         try:
             result = await asyncio.to_thread(
                 tick_vacation_mode,
@@ -2083,15 +2124,15 @@ class RuleEvaluator:
                 ctx=ctx,
                 now=now,
                 settings=settings,
-                send_email=not defer_email,
+                send_email=False,
             )
         except Exception:
             _LOGGER.exception("[vacation] latch tick failed")
-            return
-        if defer_email and result is not None and result.transitioned_to is not None:
-            email_task = asyncio.create_task(self._send_vacation_transition_email(cache_path, result, settings))
-            self._vacation_email_tasks.add(email_task)
-            email_task.add_done_callback(self._vacation_email_tasks.discard)
+        finally:
+            if not ticked.done():
+                ticked.set_result(None)
+        if result is not None and result.transitioned_to is not None:
+            await self._send_vacation_transition_email(cache_path, result, settings)
 
     def _track_togetherness(
         self,
