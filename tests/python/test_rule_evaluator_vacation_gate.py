@@ -13,7 +13,7 @@ from vacation_gate_support import build_fixture, make_rule
 
 from app.device_enums import RuleDeviceActionType, RuleTrigger
 from app.rule_evaluator import RULE_SKIP_REASON_VACATION_MODE, GeofenceTransition
-from app.vacation_mode_store import save_vacation_mode_state
+from app.vacation_mode_store import load_vacation_mode_state, save_vacation_mode_state
 
 
 def test_a_rule_woken_by_an_arrival_edge_is_never_held(
@@ -164,3 +164,38 @@ async def test_scheduler_path_holds_a_turn_on_rule_while_armed(
         assert status.last_fired_at is None
         assert status.next_evaluate_at is not None
         assert status.next_evaluate_at > fixture["clock"]["now"]
+
+
+@pytest.mark.asyncio
+async def test_dwell_rule_is_judged_once_so_an_executed_rule_is_the_one_marked_attempted(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A flaky first latch read must not let the rule be held by a second read yet count as attempted."""
+    rule = make_rule(triggers=[RuleTrigger.DWELL_SATISFIED])
+    fixture = build_fixture(tmp_path, monkeypatch, rule, armed=True)
+    evaluator = fixture["evaluator"]
+    monkeypatch.setattr("app.rule_evaluator.evaluate_rule", lambda *args, **kwargs: MagicMock(all_met=True))
+    reads: list[int] = []
+    real_read = load_vacation_mode_state
+
+    def _first_read_fails(path: Path) -> object:
+        reads.append(1)
+        if len(reads) == 1:
+            raise RuntimeError("database is locked")
+        return real_read(path)
+
+    monkeypatch.setattr("app.rule_evaluator.load_vacation_mode_state", _first_read_fails)
+    ctx = await evaluator._build_evaluation_context(
+        now=datetime.fromtimestamp(fixture["clock"]["now"], tz=ZoneInfo("UTC")),
+    )
+    attempted = await evaluator._process_dwell_satisfied_rules(
+        {rule.id},
+        rules=[rule],
+        ctx=ctx,
+        now_epoch=fixture["clock"]["now"],
+        timezone=ZoneInfo("America/New_York"),
+    )
+    assert attempted == {rule.id}
+    assert fixture["device"].calls == ["on"]
+    assert len(reads) == 1

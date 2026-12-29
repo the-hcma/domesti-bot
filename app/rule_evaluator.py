@@ -1280,6 +1280,7 @@ class RuleEvaluator:
                 log_user_ids=owner_id,
                 noticed_at=noticed_at,
                 transitions=transitions,
+                vacation_checked=True,
             )
             fired_rule_ids.add(rule.id)
         return fired_rule_ids
@@ -1557,8 +1558,9 @@ class RuleEvaluator:
         noticed_at: float | None = None,
         transitions: dict[str, GeofenceTransition],
         trigger_device_display: str | None = None,
+        vacation_checked: bool = False,
     ) -> None:
-        if self._skip_for_vacation_mode(
+        if not vacation_checked and self._skip_for_vacation_mode(
             rule,
             log_user_ids=log_user_ids,
             edge_user_id=edge_user_id,
@@ -2160,6 +2162,9 @@ class RuleEvaluator:
         operation = asyncio.create_task(self._tick_then_email(cache_path, ctx, now, settings, ticked))
         self._vacation_email_tasks.add(operation)
         operation.add_done_callback(self._vacation_email_tasks.discard)
+        # Also release the waiter when the task ends without running (cancelled before its first step), so a
+        # cancelled caller waiting below can never hang.
+        operation.add_done_callback(lambda _task: ticked.done() or ticked.set_result(None))
         try:
             await asyncio.shield(ticked)
         except asyncio.CancelledError:
@@ -3317,6 +3322,7 @@ class RuleEvaluator:
                 noticed_at=noticed_at,
                 transitions=transitions,
                 trigger_device_display=trigger_device_display,
+                vacation_checked=True,
             )
             attempted_rule_ids.add(rule.id)
         return attempted_rule_ids
