@@ -1260,6 +1260,14 @@ class RuleEvaluator:
                     left=deferred.event == "left",
                 ),
             }
+            if self._skip_for_vacation_mode(
+                rule,
+                log_user_ids=owner_id,
+                edge_user_id=owner_id,
+                transitions=transitions,
+            ):
+                # Held, so not fired: the rule can still be judged for another edge of this update.
+                continue
             noticed_at = deferred.observed_at
             eligible_since = rule_eligible_since(rule, ctx)
             if eligible_since is not None:

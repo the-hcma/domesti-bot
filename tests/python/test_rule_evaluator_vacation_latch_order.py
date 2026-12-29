@@ -263,3 +263,47 @@ async def test_transition_mails_are_sent_one_at_a_time_in_latch_order(
         release_first.set()
     await asyncio.wait_for(asyncio.gather(first, second), timeout=5.0)
     assert order == ["arm-start", "arm-end", "disarm-start", "disarm-end"]
+
+
+def test_deferred_transition_mail_carries_the_locations_from_when_the_latch_changed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A mail queued behind a slow send must not report where people are later, only where they were."""
+    rule = make_rule()
+    fixture = build_fixture(tmp_path, monkeypatch, rule, armed=True)
+    arrive(fixture)
+    settings = VacationModeSettingsOut(
+        enabled=True,
+        hysteresis_s=1800.0,
+        min_distance_m=80000.0,
+        notification_emails=["ops@example.com"],
+        notify_on_transition=True,
+        user_ids=["henrique"],
+    )
+    ctx = asyncio.run(
+        fixture["evaluator"]._build_evaluation_context(
+            now=datetime.fromtimestamp(fixture["clock"]["now"], tz=ZoneInfo("UTC")),
+        ),
+    )
+    result = vacation_mode.tick_vacation_mode(
+        fixture["db"],
+        ctx=ctx,
+        now=fixture["clock"]["now"],
+        settings=settings,
+        send_email=False,
+    )
+    assert result is not None
+    assert result.transitioned_to is False
+    assert result.observed_facts
+    fixture["clock"]["now"] += 600.0
+    place_user(fixture, lat=44.0, lon=-73.0)
+    plain, _html = vacation_mode.build_vacation_mode_transition_bodies(
+        armed=False,
+        settings=settings,
+        source=vacation_mode.VacationEmailSource.LATCH,
+        cache_path=fixture["db"],
+        observed_facts=list(result.observed_facts),
+    )
+    for fact in result.observed_facts:
+        assert fact in plain
