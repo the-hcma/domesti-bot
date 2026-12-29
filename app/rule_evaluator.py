@@ -373,6 +373,8 @@ class RuleEvaluator:
         self._stop = asyncio.Event()
         self._tick_task: asyncio.Task[None] | None = None
         self._vacation_email_tasks: set[asyncio.Task[None]] = set()
+        # Sends one transition mail at a time in the order the latch changed (asyncio locks are first-come).
+        self._vacation_email_lock = asyncio.Lock()
         self._load_persisted_rule_state()
         self._seed_geofence_state()
         self._seed_scheduled_dwell_consumed_from_persisted_fire()
@@ -1548,7 +1550,12 @@ class RuleEvaluator:
         transitions: dict[str, GeofenceTransition],
         trigger_device_display: str | None = None,
     ) -> None:
-        if self._skip_for_vacation_mode(rule, log_user_ids=log_user_ids, transitions=transitions):
+        if self._skip_for_vacation_mode(
+            rule,
+            log_user_ids=log_user_ids,
+            edge_user_id=edge_user_id,
+            transitions=transitions,
+        ):
             return
         runtime = self._rule_state.setdefault(rule.id, _RuleRuntimeState())
         started = time.monotonic()
@@ -1971,10 +1978,26 @@ class RuleEvaluator:
             # deferred-action drain after the actions already ran and before their rows are deleted.
             _LOGGER.exception("[rules] could not store visitor-mode skip status rule_id=%s", rule_id)
 
-    def _entered_home_geofence(self, transitions: dict[str, GeofenceTransition]) -> bool:
-        """Return whether ``transitions`` holds an enter edge of a geofence that stands for home."""
-        entered = {geofence_id for geofence_id, transition in transitions.items() if transition.entered}
-        if not entered or self._cache_path is None:
+    def _woken_by_home_arrival(
+        self,
+        rule: RuleOut,
+        *,
+        edge_user_id: str | None,
+        transitions: dict[str, GeofenceTransition],
+    ) -> bool:
+        """Return whether ``rule`` is being fired by ``edge_user_id`` entering a geofence that stands for home.
+
+        Only an enter edge the rule's own conditions name for that user counts, so another geofence entered in the
+        same update, or an edge of another user, never exempts an unrelated rule.
+        """
+        if edge_user_id is None or not transitions or self._cache_path is None:
+            return False
+        entered = {
+            geofence_id
+            for geofence_id, event in _collect_geofence_edge_intents(rule.conditions.all, edge_user_id, transitions)
+            if event == "entered"
+        }
+        if not entered:
             return False
         home_ids = home_geofence_ids(load_settings_location(), list_geofences(self._cache_path))
         return not entered.isdisjoint(home_ids)
@@ -1984,34 +2007,40 @@ class RuleEvaluator:
         rule: RuleOut,
         *,
         log_user_ids: str,
+        edge_user_id: str | None = None,
         transitions: dict[str, GeofenceTransition] | None = None,
     ) -> bool:
         """Return whether the armed vacation latch keeps ``rule`` from firing, and record why.
 
-        Only a rule with a turn-on, resume or open device action is held (an alert rule, or one that only turns
-        things off, still runs), a dry run changes no device and is never held, and a rule with
-        ``run_during_vacation`` is never held. Nothing about the rule's
-        cooldown or daily cap is consumed, so it fires normally once the latch disarms. A rule woken by someone
-        entering the home geofence is never held: the house is not empty, even when the latch (which has its own
-        accuracy limit) has not disarmed yet, and the arrival edge is not replayed later. An enter edge of any other
-        geofence does not count. A failure to read the
-        latch or its settings fails open (the rule runs) and is logged.
+        Only a rule with a turn-on, resume or open device action is held: an alert rule, or one that only turns
+        things off, still runs, a dry run changes no device and is never held, and a rule with
+        ``run_during_vacation`` is never held. Nothing about the rule's cooldown or daily cap is consumed, so it
+        fires normally once the latch disarms.
+
+        A rule woken by ``edge_user_id`` entering the home geofence is never held, when that enter edge is one the
+        rule's own conditions name for that user: the house is not empty, even when the latch (which has its own
+        accuracy limit) has not disarmed yet, and the arrival edge is not replayed later. An enter edge of any
+        other geofence or user does not count.
+
+        A failure to read the latch or its settings fails open (the rule runs) and is logged.
         """
         if rule.run_during_vacation or rule.dry_run or self._cache_path is None:
             return False
         if not any(action.action.direction() == RuleActionDirection.ON for action in rule.device_actions):
             return False
         try:
-            if not load_vacation_mode_settings().enabled:
-                return False
+            # The latch row is one small read; the settings parse the whole rules bundle, so only an armed latch
+            # (the rare case) pays for it.
             if not load_vacation_mode_state(self._cache_path).armed:
                 return False
-            if transitions and self._entered_home_geofence(transitions):
+            if not load_vacation_mode_settings().enabled:
+                return False
+            if transitions and self._woken_by_home_arrival(rule, edge_user_id=edge_user_id, transitions=transitions):
                 return False
         except Exception:
             _LOGGER.exception("[vacation] could not read the latch; running rule_id=%s as usual", rule.id)
             return False
-        detail = "Vacation mode is on; set run_during_vacation on the rule to run it while away"
+        detail = "Held because vacation mode was on; set run_during_vacation on the rule to run it while away"
         _log_rule_skipped(rule.id, log_user_ids, reason=RULE_SKIP_REASON_VACATION_MODE, detail=detail)
         self._record_rule_skipped(rule.id, detail=detail, reason=RULE_SKIP_REASON_VACATION_MODE)
         return True
@@ -2077,7 +2106,8 @@ class RuleEvaluator:
     ) -> None:
         """Send a deferred latch transition mail in a worker thread; never raises."""
         try:
-            await asyncio.to_thread(notify_vacation_transition, cache_path, result=result, settings=settings)
+            async with self._vacation_email_lock:
+                await asyncio.to_thread(notify_vacation_transition, cache_path, result=result, settings=settings)
         except Exception:
             _LOGGER.exception("[vacation] deferred transition email failed armed=%s", result.transitioned_to)
 
@@ -2122,7 +2152,13 @@ class RuleEvaluator:
         operation = asyncio.create_task(self._tick_then_email(cache_path, ctx, now, settings, ticked))
         self._vacation_email_tasks.add(operation)
         operation.add_done_callback(self._vacation_email_tasks.discard)
-        await ticked
+        try:
+            await asyncio.shield(ticked)
+        except asyncio.CancelledError:
+            # The worker still writes the latch; wait for that write before letting the cancellation go on, so a
+            # newer update cannot be overwritten by this older tick after it released the lock.
+            await asyncio.wait({ticked})
+            raise
 
     async def _tick_then_email(
         self,

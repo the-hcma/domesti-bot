@@ -24,18 +24,23 @@ def test_a_rule_woken_by_an_arrival_edge_is_never_held(
     rule = make_rule()
     fixture = build_fixture(tmp_path, monkeypatch, rule, armed=True)
     evaluator = fixture["evaluator"]
-    assert evaluator._skip_for_vacation_mode(rule, log_user_ids="henrique", transitions={"house": GeofenceTransition()})
-    # An enter edge of some other geofence (an airport, the office) does not mean the house is occupied.
-    assert evaluator._skip_for_vacation_mode(
-        rule,
-        log_user_ids="henrique",
-        transitions={"airport": GeofenceTransition(entered=True)},
-    )
-    assert not evaluator._skip_for_vacation_mode(
-        rule,
-        log_user_ids="henrique",
-        transitions={"house": GeofenceTransition(entered=True)},
-    )
+    entered_house = {"house": GeofenceTransition(entered=True)}
+
+    def _held(*, user: str | None, transitions: dict[str, GeofenceTransition]) -> bool:
+        return evaluator._skip_for_vacation_mode(
+            rule,
+            log_user_ids="henrique",
+            edge_user_id=user,
+            transitions=transitions,
+        )
+
+    assert _held(user="henrique", transitions={"house": GeofenceTransition()})
+    # An enter edge of some other geofence (an airport, the office) does not mean the house is occupied, even when
+    # it comes in the same update as the home edge: only the edge the rule's own conditions name counts.
+    assert _held(user="henrique", transitions={"airport": GeofenceTransition(entered=True)})
+    assert _held(user="kristen", transitions=entered_house)
+    assert _held(user=None, transitions=entered_house)
+    assert not _held(user="henrique", transitions=entered_house)
 
 
 @pytest.mark.parametrize(

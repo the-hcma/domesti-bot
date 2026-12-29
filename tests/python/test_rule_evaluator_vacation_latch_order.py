@@ -192,3 +192,74 @@ async def test_periodic_pass_runs_a_due_turn_on_when_the_same_pass_disarms_the_l
     await evaluator._run_periodic_pass()
     assert load_vacation_mode_state(fixture["db"]).armed is False
     assert fixture["device"].calls == ["on"]
+
+
+@pytest.mark.asyncio
+async def test_cancelled_caller_waits_for_the_latch_write_before_the_cancellation_goes_on(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A cancelled update must not release the lock while its worker can still overwrite a newer latch state."""
+    rule = make_rule()
+    fixture = build_fixture(tmp_path, monkeypatch, rule, armed=True)
+    evaluator = fixture["evaluator"]
+    started = threading.Event()
+    release = threading.Event()
+
+    def _slow_tick(*args: object, **kwargs: object) -> None:
+        started.set()
+        assert release.wait(timeout=10.0)
+
+    monkeypatch.setattr("app.rule_evaluator.tick_vacation_mode", _slow_tick)
+    ctx = await evaluator._build_evaluation_context(
+        now=datetime.fromtimestamp(fixture["clock"]["now"], tz=ZoneInfo("UTC")),
+    )
+    caller = asyncio.create_task(evaluator._tick_vacation_mode(ctx, now=fixture["clock"]["now"], defer_email=True))
+    try:
+        assert await asyncio.to_thread(started.wait, 5.0)
+        caller.cancel()
+        done, _ = await asyncio.wait({caller}, timeout=0.5)
+        assert not done
+    finally:
+        release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(caller, timeout=5.0)
+    await evaluator.close()
+
+
+@pytest.mark.asyncio
+async def test_transition_mails_are_sent_one_at_a_time_in_latch_order(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A later disarm mail must not overtake an earlier arm mail that is still being sent."""
+    rule = make_rule()
+    fixture = build_fixture(tmp_path, monkeypatch, rule, armed=False)
+    evaluator = fixture["evaluator"]
+    order: list[str] = []
+    first_started = threading.Event()
+    release_first = threading.Event()
+
+    def _notify(cache_path: Path, *, result: vacation_mode.VacationModeTickResult, settings: object) -> None:
+        label = "arm" if result.transitioned_to else "disarm"
+        order.append(f"{label}-start")
+        if label == "arm":
+            first_started.set()
+            assert release_first.wait(timeout=10.0)
+        order.append(f"{label}-end")
+
+    monkeypatch.setattr("app.rule_evaluator.notify_vacation_transition", _notify)
+    settings = VacationModeSettingsOut(enabled=True, user_ids=["henrique"])
+    arm = vacation_mode.VacationModeTickResult(armed=True, far_since=None, near_since=None, transitioned_to=True)
+    disarm = vacation_mode.VacationModeTickResult(armed=False, far_since=None, near_since=None, transitioned_to=False)
+    first = asyncio.create_task(evaluator._send_vacation_transition_email(fixture["db"], arm, settings))
+    try:
+        assert await asyncio.to_thread(first_started.wait, 5.0)
+        second = asyncio.create_task(evaluator._send_vacation_transition_email(fixture["db"], disarm, settings))
+        done, _ = await asyncio.wait({second}, timeout=0.5)
+        assert not done
+        assert order == ["arm-start"]
+    finally:
+        release_first.set()
+    await asyncio.wait_for(asyncio.gather(first, second), timeout=5.0)
+    assert order == ["arm-start", "arm-end", "disarm-start", "disarm-end"]
