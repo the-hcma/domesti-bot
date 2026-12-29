@@ -1,6 +1,6 @@
 // Shared Automations hub UI helpers (info badges, family labels, toggles).
 
-import { RuleSkipReason } from "./closed-sets.js";
+import { ruleSkipDetailText } from "./rule-skip-detail.js";
 import { createAuditedTimeElement } from "./format-timestamp.js";
 import { RuleTrigger } from "./types.js";
 
@@ -398,17 +398,13 @@ export function appendRuleSkipDetail(
     last_skip_reason?: string | null;
   },
 ): void {
-  if (
-    (rule.last_skip_reason !== RuleSkipReason.VisitorMode &&
-      rule.last_skip_reason !== RuleSkipReason.VacationMode) ||
-    rule.last_skip_detail == null ||
-    rule.last_skip_detail === ""
-  ) {
+  const detail = ruleSkipDetailText(rule);
+  if (detail === null) {
     return;
   }
   const skipped = document.createElement("p");
   skipped.className = "rules-card-meta rules-card-visitor-skip";
-  skipped.textContent = rule.last_skip_detail;
+  skipped.textContent = detail;
   parent.append(skipped);
 }
 
