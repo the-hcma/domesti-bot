@@ -280,7 +280,7 @@ async def test_cancelled_caller_does_not_hang_when_the_tick_task_never_starts(
 
 
 @pytest.mark.asyncio
-async def test_cancelled_caller_stops_waiting_for_a_stuck_latch_write(
+async def test_cancelled_caller_stops_waiting_for_a_stuck_latch_write_at_shutdown(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -297,6 +297,7 @@ async def test_cancelled_caller_stops_waiting_for_a_stuck_latch_write(
 
     monkeypatch.setattr("app.rule_evaluator.tick_vacation_mode", _stuck_tick)
     monkeypatch.setattr("app.rule_evaluator._VACATION_EMAIL_CLOSE_WAIT_S", 0.2)
+    evaluator._stop.set()  # shutdown, the only case where the wait is bounded
     ctx = await evaluator._build_evaluation_context(
         now=datetime.fromtimestamp(fixture["clock"]["now"], tz=ZoneInfo("UTC")),
     )

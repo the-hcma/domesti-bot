@@ -2172,8 +2172,10 @@ class RuleEvaluator:
         except asyncio.CancelledError:
             # The worker still writes the latch; wait for that write before letting the cancellation go on, so a
             # newer update cannot be overwritten by this older tick after it released the lock.
-            # Bounded, so a tick queued behind a slow writer cannot hold up shutdown past the drain window.
-            _, still_pending = await asyncio.wait({ticked}, timeout=_VACATION_EMAIL_CLOSE_WAIT_S)
+            # An ordinary cancellation waits for the write however long it takes, so latch ticks stay ordered.
+            # Only shutdown (close() sets _stop first) is bounded, so a tick behind a slow writer cannot hold it up.
+            drain_s = _VACATION_EMAIL_CLOSE_WAIT_S if self._stop.is_set() else None
+            _, still_pending = await asyncio.wait({ticked}, timeout=drain_s)
             if still_pending:
                 _LOGGER.warning("[vacation] the latch write was still running after the caller was cancelled")
             raise
