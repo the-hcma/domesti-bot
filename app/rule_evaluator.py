@@ -812,36 +812,42 @@ class RuleEvaluator:
             if record.inside_since is not None:
                 self._set_geofence_inside_since(key, record.inside_since)
 
-    def _apply_wifi_home_presence(
+    @staticmethod
+    def _wifi_accuracy_limit_m(dwell_accuracy_limit_m: int | None) -> int | None:
+        """The accuracy ceiling the Wi-Fi rule uses: the rules' edge limit, else the dwell limit."""
+        edge_limit_m = _geofence_edge_accuracy_limit_m(list_automation_rules())
+        return edge_limit_m if edge_limit_m is not None else dwell_accuracy_limit_m
+
+    def _wifi_home_geofence_ids_applying(
         self,
         user_id: str,
         location: UserLocationRecord,
         geofences: list[GeofenceRecord],
         *,
         dwell_accuracy_limit_m: int | None,
-        observed_at: float,
-    ) -> None:
-        """Sync home geofence state from low-accuracy WiFi without enter edges."""
+    ) -> list[str]:
+        """Home geofences this reading counts as inside through the Wi-Fi rule.
+
+        The rule is the home SSID, or low accuracy near the geofence. It does not depend on which reconciler moved
+        the tracked presence, so an arrival can be told from an accurate GPS return with it.
+        """
         if not connection_type_is_wifi(location.connection_type):
-            return
+            return []
         settings = load_settings_location()
         target_ids = wifi_home_geofence_ids(settings, geofences)
         if not target_ids:
-            return
-        edge_accuracy_limit_m = _geofence_edge_accuracy_limit_m(list_automation_rules())
-        wifi_accuracy_limit_m = edge_accuracy_limit_m
+            return []
+        wifi_accuracy_limit_m = self._wifi_accuracy_limit_m(dwell_accuracy_limit_m)
         if wifi_accuracy_limit_m is None:
-            wifi_accuracy_limit_m = dwell_accuracy_limit_m
-        if wifi_accuracy_limit_m is None:
-            return
+            return []
         home_wifi_ssid, home_wifi_bssid = _home_wifi_for_user(self._cache_path, user_id)
-        for geofence in geofences:
-            geofence_id = geofence.geofence_id
-            if geofence_id not in target_ids:
-                continue
-            if not wifi_home_presence_applies(
+        return [
+            geofence.geofence_id
+            for geofence in geofences
+            if geofence.geofence_id in target_ids
+            and wifi_home_presence_applies(
                 settings,
-                geofence_id,
+                geofence.geofence_id,
                 location.connection_type,
                 accuracy_m=location.accuracy_m,
                 geofences=geofences,
@@ -852,8 +858,26 @@ class RuleEvaluator:
                 home_wifi_ssid=home_wifi_ssid,
                 observed_wifi_bssid=location.wifi_bssid,
                 observed_wifi_ssid=location.wifi_ssid,
-            ):
-                continue
+            )
+        ]
+
+    def _apply_wifi_home_presence(
+        self,
+        user_id: str,
+        location: UserLocationRecord,
+        geofences: list[GeofenceRecord],
+        *,
+        dwell_accuracy_limit_m: int | None,
+        observed_at: float,
+    ) -> None:
+        """Sync home geofence state from low-accuracy WiFi without enter edges."""
+        applying = self._wifi_home_geofence_ids_applying(
+            user_id, location, geofences, dwell_accuracy_limit_m=dwell_accuracy_limit_m
+        )
+        wifi_accuracy_limit_m = self._wifi_accuracy_limit_m(dwell_accuracy_limit_m)
+        if wifi_accuracy_limit_m is None:
+            return
+        for geofence_id in applying:
             key = (user_id, geofence_id)
             _log_wifi_home_presence_overrode_low_accuracy(
                 user_id=user_id,
@@ -2523,9 +2547,18 @@ class RuleEvaluator:
         # Advance the latch first: an arrival disarms it, and the arrival rules fired below must see it off. The
         # transition mail goes out from a background task so SMTP never delays those rules.
         await self._tick_vacation_mode(ctx, now=now, defer_email=True)
-        # A low-accuracy home Wi-Fi report moves the user home with no enter edge, in either reconciler above, so
-        # compare the presence before and after instead of reading one reconciler's return.
-        wifi_home_arrival = was_home_before is False and self._home_presence(user_id, geofences) is True
+        # A home Wi-Fi report moves the user home with no enter edge, in either reconciler above, so compare the
+        # presence before and after. Only a reading the Wi-Fi rule counted as home qualifies: an accurate GPS return
+        # that skips the enter edge (it came back inside the outside debounce) is jitter, not an arrival.
+        wifi_home_arrival = (
+            was_home_before is False
+            and self._home_presence(user_id, geofences) is True
+            and bool(
+                self._wifi_home_geofence_ids_applying(
+                    user_id, location, geofences, dwell_accuracy_limit_m=dwell_accuracy_limit_m
+                )
+            )
+        )
         ctx = await self._note_late_arrival(
             ctx,
             transitions,
