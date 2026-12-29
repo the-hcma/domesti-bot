@@ -35,6 +35,7 @@ from app.api.schemas import (
     VacationModeSettingsOut,
     normalized_rule_notification_emails,
 )
+from app.arrival_grace_store import load_last_arrival_at, save_last_arrival_at
 from app.astronomical_phrasing import (
     SunTimingNote,
     describe_rule_sun_timing,
@@ -52,6 +53,7 @@ from app.astronomical_schedule import (
 )
 from app.automation_rules_loader import (
     list_automation_rules,
+    load_arrival_grace_settings,
     load_settings_location,
     load_vacation_mode_settings,
 )
@@ -146,11 +148,14 @@ from app.rule_conditions import (
     TogetherPair,
     _counts_for_steady_armed_state,
     _evaluate_condition,
+    arrival_grace_end_for,
+    arrival_grace_holds,
     compute_rules_sun_out,
     consume_scheduled_dwell_episodes_for_fire,
     desired_bool_for_device_condition_state,
     dwell_episode_blocks_fire,
     evaluate_rule,
+    in_evening_window,
     iter_dwell_for_s_conditions,
     iter_users_together_conditions,
     manual_off_holds,
@@ -197,6 +202,7 @@ RULE_DWELL_STREAK_LOG = "[rules] dwell-streak family_id=%s device_id=%s state=%s
 RULE_DWELL_STREAK_RESET_LOG = "[rules] dwell-streak-reset family_id=%s device_id=%s prior_state=%s reason=%s"
 # Skip reason logged when only a device_not_manually_off_within hold blocks a rule.
 RULE_SKIP_REASON_MANUAL_OFF_HOLD = "held_off_manual_off"
+RULE_SKIP_REASON_ARRIVAL_GRACE = "arrival_grace"
 # Skip reason recorded when the vacation-mode latch is armed and a rule would turn something on.
 RULE_SKIP_REASON_VACATION_MODE = "vacation_mode"
 # How long close() waits for a deferred vacation transition mail that is still being sent.
@@ -658,6 +664,7 @@ class RuleEvaluator:
             user_locations=user_locations,
             device_bool_since=self.device_bool_since_snapshot(),
             device_bool_value=self.device_bool_value_snapshot(),
+            arrival_grace_until=await asyncio.to_thread(self._load_arrival_grace_until),
             device_manual_off_at=await asyncio.to_thread(list_manual_device_off_at, cache_path),
             device_state=self._device_state_getter(),
             geofence_inside_since=self.geofence_inside_since_snapshot(),
@@ -673,6 +680,86 @@ class RuleEvaluator:
             user_location_reports=user_location_reports,
             walkback_max_s=walkback_max_s,
         )
+
+    def _load_arrival_grace_until(self) -> float | None:
+        """Return when the late-arrival presence-sensor grace ends (possibly already past), or ``None``.
+
+        A failure to read the state or settings fails open: no grace, so the rules judge as they did before.
+        """
+        if self._cache_path is None:
+            return None
+        try:
+            arrived_at = load_last_arrival_at(self._cache_path)
+            if arrived_at is None:
+                return None
+            settings = load_arrival_grace_settings()
+        except Exception:
+            _LOGGER.exception("[arrival-grace] could not read the grace state; judging rules without it")
+            return None
+        if not settings.enabled or settings.grace_s <= 0:
+            return None
+        return arrived_at + settings.grace_s
+
+    async def _note_late_arrival(
+        self,
+        ctx: RuleEvaluationContext,
+        transitions: dict[str, GeofenceTransition],
+        *,
+        now: float,
+    ) -> RuleEvaluationContext:
+        """Start (or restart) the presence-sensor grace when someone enters home in the evening window.
+
+        Returns ``ctx`` with the new end of the grace, so the rules judged in this same update already see it.
+        """
+        cache_path = self._cache_path
+        if cache_path is None or not any(transition.entered for transition in transitions.values()):
+            return ctx
+        try:
+            settings = await asyncio.to_thread(load_arrival_grace_settings)
+            if not settings.enabled or settings.grace_s <= 0:
+                return ctx
+            if not self._entered_any_home_geofence(transitions):
+                return ctx
+            if not in_evening_window(ctx, offset_minutes=settings.window_start_offset_minutes):
+                return ctx
+            arrived_at = await asyncio.to_thread(save_last_arrival_at, cache_path, arrived_at=now)
+        except Exception:
+            _LOGGER.exception("[arrival-grace] could not record the arrival; rules are judged without a grace")
+            return ctx
+        grace_until = arrived_at + settings.grace_s
+        _LOGGER.info(
+            "[arrival-grace] late arrival: EP1 clear rules held for %.0f s (until %s)",
+            settings.grace_s,
+            format_local_with_utc(grace_until, timezone=ctx.timezone),
+        )
+        updated = replace(ctx, arrival_grace_until=grace_until)
+        self._rearm_grace_held_dwell_rules(updated)
+        return updated
+
+    def _rearm_grace_held_dwell_rules(self, ctx: RuleEvaluationContext) -> None:
+        """Forget that an EP1 "clear" rule already fired on this clear streak, so it can fire after the grace.
+
+        The arrival turns lights on that such a rule (a shutdown) turned off earlier in the same streak; without
+        this its debounce would keep it from ever turning them off again until the sensor changes.
+        """
+        if not self._device_dwell_satisfied_evaluated_since:
+            return
+        try:
+            rules_by_id = {rule.id: rule for rule in list_automation_rules()}
+        except Exception:
+            _LOGGER.exception("[arrival-grace] could not read the rules to re-arm held dwell rules")
+            return
+        for rule_key in list(self._device_dwell_satisfied_evaluated_since):
+            rule = rules_by_id.get(rule_key[0])
+            if rule is not None and arrival_grace_end_for(rule, family_id=rule_key[1], state=rule_key[3], ctx=ctx):
+                del self._device_dwell_satisfied_evaluated_since[rule_key]
+
+    def _entered_any_home_geofence(self, transitions: dict[str, GeofenceTransition]) -> bool:
+        if self._cache_path is None:
+            return False
+        entered = {geofence_id for geofence_id, transition in transitions.items() if transition.entered}
+        home_ids = home_geofence_ids(load_settings_location(), list_geofences(self._cache_path))
+        return not entered.isdisjoint(home_ids)
 
     def _advance_scheduled_evaluate_time(
         self,
@@ -2430,6 +2517,7 @@ class RuleEvaluator:
         # Advance the latch first: an arrival disarms it, and the arrival rules fired below must see it off. The
         # transition mail goes out from a background task so SMTP never delays those rules.
         await self._tick_vacation_mode(ctx, now=now, defer_email=True)
+        ctx = await self._note_late_arrival(ctx, transitions, now=now)
         self._track_togetherness(user_id, rules, ctx)
         deferred_fired_rule_ids = await self._attempt_deferred_accuracy_edge_fires(
             rules=rules,
@@ -2932,6 +3020,12 @@ class RuleEvaluator:
             rule = rules_by_id.get(rule_id)
             eligible_since = None if rule is None else rule_eligible_since(rule, ctx)
             effective_since = since if eligible_since is None else max(since, eligible_since)
+            grace_end = (
+                None if rule is None else arrival_grace_end_for(rule, family_id=rule_key[1], state=rule_key[3], ctx=ctx)
+            )
+            if grace_end is not None:
+                # The clear count restarts when the arrival grace ends, so the reaction time does too.
+                effective_since = max(effective_since, grace_end)
             noticed = min(now_epoch, effective_since + float(min_duration_s))
             prior = timing_by_rule_id.get(rule_id)
             if prior is None or effective_since < (prior[1] if prior[1] is not None else prior[0]):
@@ -3895,8 +3989,13 @@ class RuleEvaluator:
         state is written once per evaluation.
         """
         holds = manual_off_holds(rule, evaluation, ctx)
-        skip_reason = RULE_SKIP_REASON_MANUAL_OFF_HOLD if holds else "conditions_not_met"
         skip_detail = _format_unmet_conditions_for_log(evaluation)
+        if holds:
+            skip_reason = RULE_SKIP_REASON_MANUAL_OFF_HOLD
+        elif arrival_grace_holds(evaluation):
+            skip_reason = RULE_SKIP_REASON_ARRIVAL_GRACE
+        else:
+            skip_reason = "conditions_not_met"
         _log_rule_skipped(
             rule.id,
             log_user_ids,

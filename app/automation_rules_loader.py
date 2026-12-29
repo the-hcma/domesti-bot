@@ -10,6 +10,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from app.api.schemas import (
+    ArrivalGraceSettingsOut,
     RuleOut,
     SettingsLocationIn,
     SettingsLocationOut,
@@ -32,6 +33,9 @@ class AutomationRulesBundle(BaseModel):
     device_id_resolution: DeviceIdResolution = DeviceIdResolution.MAC
     rules: list[RuleOut]
     settings_location: SettingsLocationOut
+    arrival_grace: ArrivalGraceSettingsOut = Field(
+        default_factory=ArrivalGraceSettingsOut,
+    )
     vacation_mode: VacationModeSettingsOut = Field(
         default_factory=VacationModeSettingsOut,
     )
@@ -124,6 +128,11 @@ def load_home_location(*, path: Path | None = None) -> HomeLocationRef:
 def load_settings_location(*, path: Path | None = None) -> SettingsLocationOut:
     """Return home / timezone settings from the automation rules bundle."""
     return load_automation_rules_bundle(path=path).settings_location
+
+
+def load_arrival_grace_settings(*, path: Path | None = None) -> ArrivalGraceSettingsOut:
+    """Return the late-arrival grace config from the automation rules bundle."""
+    return load_automation_rules_bundle(path=path).arrival_grace
 
 
 def load_vacation_mode_settings(*, path: Path | None = None) -> VacationModeSettingsOut:

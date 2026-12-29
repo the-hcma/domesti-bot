@@ -2858,6 +2858,28 @@ class SensorCollectionSensorsOut(BaseModel):
     sensors: list[SensorCollectionSensorOut] = Field(default_factory=list)
 
 
+class ArrivalGraceSettingsOut(BaseModel):
+    """Top-level late-arrival grace config in ``automation-rules.json`` (domesti-bot#1034).
+
+    A late arrival (someone enters the home geofence while the evening window is open: from sunset plus
+    ``window_start_offset_minutes`` until midnight, the window ``after_sunset`` with ``window_end: midnight``
+    defines) starts a ``grace_s`` period in which the rules that turn lights off because an EP1 reads
+    "clear for N minutes" are held. A later arrival restarts it. After it ends, the clear streak counts
+    from the end of the period or from the last occupied reading, whichever is later.
+    """
+
+    enabled: bool = True
+    grace_s: float = Field(
+        default=1800.0,
+        ge=0.0,
+        description="Seconds after a late arrival during which EP1 'clear for N minutes' rules are held.",
+    )
+    window_start_offset_minutes: int = Field(
+        default=0,
+        description="Minutes after sunset (negative: before) at which the evening window opens, until midnight.",
+    )
+
+
 class VacationModeSettingsOut(BaseModel):
     """Top-level vacation-mode latch config in ``automation-rules.json``.
 

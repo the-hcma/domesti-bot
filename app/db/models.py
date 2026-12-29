@@ -381,6 +381,15 @@ class VacationModeState(Base):
     updated_at: Mapped[float] = mapped_column(Float, nullable=False)
 
 
+class ArrivalGraceState(Base):
+    """Singleton row: when the latest late arrival started the presence-sensor grace period."""
+
+    __tablename__ = "arrival_grace_state"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    last_arrival_at: Mapped[float] = mapped_column(Float, nullable=False)
+
+
 class VisitorModeState(Base):
     """Singleton row for visitor mode: the switch, the saved selection and the ids known then."""
 
