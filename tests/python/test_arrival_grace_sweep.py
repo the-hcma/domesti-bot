@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import date, datetime
 from pathlib import Path
 from unittest.mock import patch
@@ -109,7 +110,44 @@ async def test_a_late_arrival_rearms_a_shutdown_rule_that_already_fired_on_this_
     # The arrival itself re-arms: the debounce entry goes when _note_late_arrival starts the grace.
     monkeypatch.setattr("app.rule_evaluator.in_evening_window", lambda *args, **kwargs: True)
     monkeypatch.setattr(evaluator, "_entered_any_home_geofence", lambda transitions: True)
-    updated = await evaluator._note_late_arrival(ctx, {"house": GeofenceTransition(entered=True)}, now=now)
+    updated = await evaluator._note_late_arrival(
+        ctx,
+        {"house": GeofenceTransition(entered=True)},
+        now=now,
+        rules=[rule],
+    )
     assert updated.arrival_grace_until == pytest.approx(now + 1800.0)
     assert fired_key not in evaluator._device_dwell_satisfied_evaluated_since
     assert other_key in evaluator._device_dwell_satisfied_evaluated_since
+
+
+@pytest.mark.asyncio
+async def test_the_rearm_uses_the_rules_of_this_update_when_the_rules_file_cannot_be_read(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rule = _ep1_clear_dwell_rule().model_copy(
+        update={
+            "device_actions": [
+                RuleDeviceActionOut(
+                    family_id=DeviceFamilyId.KASA,
+                    device_id="Office lamp",
+                    action=RuleDeviceActionType.TURN_OFF,
+                ),
+            ],
+        },
+    )
+    db = tmp_path / "discovery.sqlite"
+    now = datetime(2026, 12, 28, 23, 37, tzinfo=_NY).timestamp()
+    _seed_presence_db(db, now=now)
+    evaluator = RuleEvaluator(cache_path=db, device_state_getter=lambda: None, now_fn=lambda: now)
+    key = (rule.id, DeviceFamilyId.EP1, _EP1_MAC, DeviceConditionState.CLEAR, 20)
+    evaluator._device_dwell_satisfied_evaluated_since[key] = (now - 5000.0, date(2026, 12, 28))
+
+    def _unreadable() -> list[object]:
+        raise RuntimeError("rules file unreadable")
+
+    monkeypatch.setattr("app.rule_evaluator.list_automation_rules", _unreadable)
+    ctx = await evaluator._build_evaluation_context(now=datetime.fromtimestamp(now, tz=_NY))
+    evaluator._rearm_grace_held_dwell_rules(replace(ctx, arrival_grace_until=now + 1800.0), rules=[rule])
+    assert key not in evaluator._device_dwell_satisfied_evaluated_since

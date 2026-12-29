@@ -690,6 +690,7 @@ class RuleEvaluator:
         transitions: dict[str, GeofenceTransition],
         *,
         now: float,
+        rules: list[RuleOut] | None = None,
         wifi_home_arrival: bool = False,
     ) -> RuleEvaluationContext:
         """Start (or restart) the presence-sensor grace when someone enters home in the evening window.
@@ -718,10 +719,29 @@ class RuleEvaluator:
             format_local_with_utc(grace_until, timezone=ctx.timezone),
         )
         updated = replace(ctx, arrival_grace_until=grace_until)
-        self._rearm_grace_held_dwell_rules(updated)
+        self._rearm_grace_held_dwell_rules(updated, rules=rules)
         return updated
 
-    def _rearm_grace_held_dwell_rules(self, ctx: RuleEvaluationContext) -> None:
+    def _home_presence(self, user_id: str, geofences: list[GeofenceRecord]) -> bool | None:
+        """Return whether ``user_id`` is inside a home geofence by the tracked state, or ``None`` when unknown.
+
+        ``None`` before the first reconciliation (a restart), so a user already at home is never taken for an
+        arrival.
+        """
+        home_ids = home_geofence_ids(load_settings_location(), geofences)
+        keys = [
+            (user_id, geofence_id) for geofence_id in home_ids if (user_id, geofence_id) in self._geofence_was_inside
+        ]
+        if not keys:
+            return None
+        return any(self._geofence_was_inside[key] for key in keys)
+
+    def _rearm_grace_held_dwell_rules(
+        self,
+        ctx: RuleEvaluationContext,
+        *,
+        rules: list[RuleOut] | None = None,
+    ) -> None:
         """Forget that an EP1 "clear" rule already fired on this clear streak, so it can fire after the grace.
 
         The arrival turns lights on that such a rule (a shutdown) turned off earlier in the same streak; without
@@ -730,7 +750,7 @@ class RuleEvaluator:
         if not self._device_dwell_satisfied_evaluated_since:
             return
         try:
-            rules_by_id = {rule.id: rule for rule in list_automation_rules()}
+            rules_by_id = {rule.id: rule for rule in (rules if rules is not None else list_automation_rules())}
         except Exception:
             _LOGGER.exception("[arrival-grace] could not read the rules to re-arm held dwell rules")
             return
@@ -800,25 +820,20 @@ class RuleEvaluator:
         *,
         dwell_accuracy_limit_m: int | None,
         observed_at: float,
-    ) -> bool:
-        """Sync home geofence state from low-accuracy WiFi without enter edges.
-
-        Returns whether this report moved the user from away to home, which has no enter edge but still starts the
-        late-arrival grace.
-        """
-        became_home = False
+    ) -> None:
+        """Sync home geofence state from low-accuracy WiFi without enter edges."""
         if not connection_type_is_wifi(location.connection_type):
-            return became_home
+            return
         settings = load_settings_location()
         target_ids = wifi_home_geofence_ids(settings, geofences)
         if not target_ids:
-            return became_home
+            return
         edge_accuracy_limit_m = _geofence_edge_accuracy_limit_m(list_automation_rules())
         wifi_accuracy_limit_m = edge_accuracy_limit_m
         if wifi_accuracy_limit_m is None:
             wifi_accuracy_limit_m = dwell_accuracy_limit_m
         if wifi_accuracy_limit_m is None:
-            return became_home
+            return
         home_wifi_ssid, home_wifi_bssid = _home_wifi_for_user(self._cache_path, user_id)
         for geofence in geofences:
             geofence_id = geofence.geofence_id
@@ -848,7 +863,6 @@ class RuleEvaluator:
             )
             was_inside = self._geofence_was_inside.get(key, False)
             if not was_inside:
-                became_home = True
                 self._geofence_was_inside[key] = True
                 self._drop_geofence_outside_since(key)
                 self._bump_geofence_presence_episode(user_id, geofence_id)
@@ -864,7 +878,6 @@ class RuleEvaluator:
                 geofence_id,
                 last_location_received_at=observed_at,
             )
-        return became_home
 
     def _backfill_geofence_state_for_key(
         self,
@@ -2476,6 +2489,7 @@ class RuleEvaluator:
         rules = list_automation_rules()
         edge_accuracy_limit_m = _geofence_edge_accuracy_limit_m(rules)
         dwell_accuracy_limit_m = _geofence_dwell_accuracy_limit_m(rules)
+        was_home_before = self._home_presence(user_id, geofences)
         transitions = self._update_geofence_transitions(
             user_id,
             location,
@@ -2483,7 +2497,7 @@ class RuleEvaluator:
             accuracy_limit_m=edge_accuracy_limit_m,
             dwell_accuracy_limit_m=dwell_accuracy_limit_m,
         )
-        wifi_home_arrival = self._apply_wifi_home_presence(
+        self._apply_wifi_home_presence(
             user_id,
             location,
             geofences,
@@ -2509,7 +2523,16 @@ class RuleEvaluator:
         # Advance the latch first: an arrival disarms it, and the arrival rules fired below must see it off. The
         # transition mail goes out from a background task so SMTP never delays those rules.
         await self._tick_vacation_mode(ctx, now=now, defer_email=True)
-        ctx = await self._note_late_arrival(ctx, transitions, now=now, wifi_home_arrival=wifi_home_arrival)
+        # A low-accuracy home Wi-Fi report moves the user home with no enter edge, in either reconciler above, so
+        # compare the presence before and after instead of reading one reconciler's return.
+        wifi_home_arrival = was_home_before is False and self._home_presence(user_id, geofences) is True
+        ctx = await self._note_late_arrival(
+            ctx,
+            transitions,
+            now=now,
+            rules=rules,
+            wifi_home_arrival=wifi_home_arrival,
+        )
         self._track_togetherness(user_id, rules, ctx)
         deferred_fired_rule_ids = await self._attempt_deferred_accuracy_edge_fires(
             rules=rules,
@@ -3984,7 +4007,7 @@ class RuleEvaluator:
         skip_detail = _format_unmet_conditions_for_log(evaluation)
         if holds:
             skip_reason = RULE_SKIP_REASON_MANUAL_OFF_HOLD
-        elif arrival_grace_holds(evaluation):
+        elif arrival_grace_holds(rule, evaluation, ctx):
             skip_reason = RULE_SKIP_REASON_ARRIVAL_GRACE
         else:
             skip_reason = "conditions_not_met"

@@ -22,6 +22,7 @@ from app.api.schemas import (
     RuleDeviceActionOut,
     RuleOut,
     SettingsLocationOut,
+    UsersInsideGeofenceCondition,
 )
 from app.arrival_grace_store import load_last_arrival_at, save_last_arrival_at
 from app.device_enums import DeviceConditionState, DeviceFamilyId, RuleDeviceActionType, RuleTrigger
@@ -138,7 +139,7 @@ def test_a_rule_that_turns_things_on_is_not_held_by_the_grace() -> None:
 def test_the_grace_is_the_skip_reason_only_when_it_is_the_only_unmet_condition() -> None:
     rule = _rule()
     ctx = _ctx(since=_NOW.timestamp() - 2 * 3600.0, grace_until=_NOW.timestamp() + 1200.0)
-    assert arrival_grace_holds(evaluate_rule(rule, ctx)) is True
+    assert arrival_grace_holds(rule, evaluate_rule(rule, ctx), ctx) is True
     other_unmet = rule.model_copy(
         update={
             "conditions": RuleConditionsOut(
@@ -149,7 +150,7 @@ def test_the_grace_is_the_skip_reason_only_when_it_is_the_only_unmet_condition()
             ),
         },
     )
-    assert arrival_grace_holds(evaluate_rule(other_unmet, ctx)) is False
+    assert arrival_grace_holds(other_unmet, evaluate_rule(other_unmet, ctx), ctx) is False
 
 
 def test_without_a_late_arrival_the_condition_is_judged_as_before() -> None:
@@ -312,7 +313,7 @@ def test_a_short_clear_streak_is_not_blamed_on_the_grace() -> None:
     assert result.all_met is False
     assert "arrival grace" not in result.conditions[0].detail
     assert "1 min" in result.conditions[0].detail
-    assert arrival_grace_holds(result) is False
+    assert arrival_grace_holds(rule, result, ctx) is False
 
 
 @pytest.mark.asyncio
@@ -394,4 +395,30 @@ def test_a_grace_held_check_inside_a_group_still_reports_the_grace(group_type: s
     result = evaluate_rule(nested, ctx)
     assert result.all_met is False
     assert "arrival grace until" in result.conditions[0].detail
-    assert arrival_grace_holds(result) is True
+    assert arrival_grace_holds(nested, result, ctx) is True
+
+    """Only the dwell sweep retries a held rule, so a schedule-only rule would miss its run and is judged as before."""
+    """Only the dwell sweep retries a held rule; a schedule-only rule would miss its run, so it is judged as before."""
+    scheduled = _rule().model_copy(update={"triggers": [RuleTrigger.SCHEDULED], "schedule_cron": "0 23 * * *"})
+    ctx = _ctx(since=_NOW.timestamp() - 2 * 3600.0, grace_until=_NOW.timestamp() + 1200.0)
+    assert evaluate_rule(scheduled, ctx).all_met is True
+
+
+def test_edge_only_presence_rows_do_not_hide_the_grace_as_the_blocker() -> None:
+    """An edge rule's home-presence row is never "met"; it must not stop the grace from being named."""
+    rule = _rule()
+    edge_rule = rule.model_copy(
+        update={
+            "triggers": [RuleTrigger.EDGE_TRUE, RuleTrigger.DWELL_SATISFIED],
+            "conditions": RuleConditionsOut(
+                all=[
+                    UsersInsideGeofenceCondition(
+                        type="users_inside_geofence", geofence_id="house", user_ids=["henrique"]
+                    ),
+                    *rule.conditions.all,
+                ],
+            ),
+        },
+    )
+    ctx = _ctx(since=_NOW.timestamp() - 2 * 3600.0, grace_until=_NOW.timestamp() + 1200.0)
+    assert arrival_grace_holds(edge_rule, evaluate_rule(edge_rule, ctx), ctx) is True

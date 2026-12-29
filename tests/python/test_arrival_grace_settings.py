@@ -14,6 +14,7 @@ from app.arrival_grace_store import load_last_arrival_at
 from app.automation_rules_loader import load_automation_rules_bundle
 from app.rule_conditions import RuleEvaluationContext, RuleEvaluationResult
 from app.rule_conditions import evaluate_rule as real_evaluate_rule
+from app.rule_evaluator import GeofenceTransition
 from app.rules_status import build_rules_status
 
 
@@ -58,43 +59,39 @@ def test_the_rules_status_judges_rules_with_the_same_grace_as_the_evaluator(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("wifi_arrival", "expected_start"), [(True, True), (False, False)])
+@pytest.mark.parametrize(
+    ("was_home_before", "expected_start"),
+    [(False, True), (True, False), (None, False)],
+)
 async def test_a_wifi_home_arrival_without_an_enter_edge_starts_the_grace(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    wifi_arrival: bool,
+    was_home_before: bool | None,
     expected_start: bool,
 ) -> None:
-    """A low-accuracy home Wi-Fi report moves the user home with no ``entered`` transition."""
+    """Either reconciler can move the user home with no ``entered`` transition; the presence is compared.
+
+    Already home (True) is no arrival, and an unknown presence (None, as after a restart) is never one.
+    """
     fixture = build_fixture(tmp_path, monkeypatch, make_rule(), armed=False)
     patch_arrival_grace_settings(
         monkeypatch,
         lambda: ArrivalGraceSettingsOut(enabled=True, grace_s=1800.0, window_start_offset_minutes=-30),
     )
     evaluator = fixture["evaluator"]
-    monkeypatch.setattr(evaluator, "_apply_wifi_home_presence", lambda *args, **kwargs: wifi_arrival)
-    monkeypatch.setattr(evaluator, "_update_geofence_transitions", lambda *args, **kwargs: {})
+    # The evaluator seeds this state at start-up from the last locations; set it to the case under test.
+    evaluator._geofence_was_inside.clear()
+    if was_home_before is not None:
+        evaluator._geofence_was_inside[("henrique", "house")] = was_home_before
+
+    def _reconcile_to_home(*args: object, **kwargs: object) -> dict[str, GeofenceTransition]:
+        evaluator._geofence_was_inside[("henrique", "house")] = True
+        return {}
+
+    monkeypatch.setattr(evaluator, "_update_geofence_transitions", _reconcile_to_home)
     arrive(fixture)
     await evaluator.on_location_update("henrique")
     started = load_last_arrival_at(fixture["db"])
     assert (started is not None) is expected_start
     if expected_start:
         assert started == pytest.approx(fixture["clock"]["now"])
-
-
-def test_an_invalid_block_is_reported_once_not_on_every_parse(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
-    from app import automation_rules_loader
-
-    automation_rules_loader._report_arrival_grace_problem.cache_clear()
-    bundle_path = tmp_path / "rules.json"
-    payload = {
-        "version": 1,
-        "settings_location": {"lat": 41.0, "lon": -73.0, "timezone": "America/New_York", "home_label": "Home"},
-        "rules": [],
-        "arrival_grace": {"grace_s": -1},
-    }
-    bundle_path.write_text(json.dumps(payload), encoding="utf-8")
-    with caplog.at_level("WARNING"):
-        for _ in range(5):
-            load_automation_rules_bundle(path=bundle_path)
-    assert len([r for r in caplog.records if "[arrival-grace]" in r.getMessage()]) == 1

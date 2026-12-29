@@ -1402,9 +1402,11 @@ def arrival_grace_end_for(
     """Return the end of the late-arrival grace when it applies to this check, else ``None``.
 
     It applies to an EP1 "clear" check of a rule that turns things off: a rule that turns something on because a
-    room is clear is not held, since the people who just arrived want those lights.
+    room is clear is not held, since the people who just arrived want those lights. Only a rule with the
+    ``dwell_satisfied`` trigger is held, because only the dwell sweep tries it again once the grace ends; a rule
+    that runs only on a schedule would miss its run, so it is judged as before.
     """
-    if ctx.arrival_grace_until is None:
+    if ctx.arrival_grace_until is None or RuleTrigger.DWELL_SATISFIED not in rule.triggers:
         return None
     if family_id != DeviceFamilyId.EP1 or state != DeviceConditionState.CLEAR:
         return None
@@ -1429,13 +1431,23 @@ def _grace_held(row: RuleConditionStatusOut) -> bool:
     )
 
 
-def arrival_grace_holds(evaluation: RuleEvaluationResult) -> bool:
+def arrival_grace_holds(
+    rule: RuleOut,
+    evaluation: RuleEvaluationResult,
+    ctx: RuleEvaluationContext,
+) -> bool:
     """Return whether the arrival grace is the only thing keeping a rule from firing.
 
     True when every unmet condition is an EP1 dwell check that reported the grace; any other unmet condition
-    would keep the rule from firing with or without it, so the skip is not labelled as the grace.
+    would keep the rule from firing with or without it, so the skip is not labelled as the grace. As in
+    :func:`manual_off_holds`, an edge-triggered rule's geofence rows describe the event and never count.
     """
-    unmet = [row for row in evaluation.conditions if not row.met]
+    edge_pass = RuleTrigger.EDGE_TRUE in rule.triggers and ctx.triggered_by == RuleEvaluationCause.EDGE
+    unmet = [
+        row
+        for row in evaluation.conditions
+        if not row.met and not (edge_pass and not _counts_for_steady_armed_state(row.condition))
+    ]
     return bool(unmet) and all(_grace_held(row) for row in unmet)
 
 
