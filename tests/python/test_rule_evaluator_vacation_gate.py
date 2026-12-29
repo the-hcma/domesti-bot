@@ -239,6 +239,12 @@ def test_a_rule_woken_by_an_arrival_edge_is_never_held(
     fixture = _build(tmp_path, monkeypatch, rule, armed=True)
     evaluator = fixture["evaluator"]
     assert evaluator._skip_for_vacation_mode(rule, log_user_ids="henrique", transitions={"house": GeofenceTransition()})
+    # An enter edge of some other geofence (an airport, the office) does not mean the house is occupied.
+    assert evaluator._skip_for_vacation_mode(
+        rule,
+        log_user_ids="henrique",
+        transitions={"airport": GeofenceTransition(entered=True)},
+    )
     assert not evaluator._skip_for_vacation_mode(
         rule,
         log_user_ids="henrique",

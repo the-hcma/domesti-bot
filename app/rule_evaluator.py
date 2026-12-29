@@ -186,6 +186,7 @@ from app.vacation_mode_store import load_vacation_mode_state
 from app.visitor_mode import restored_visitor_skip_actions, visitor_skip_status_detail
 from app.wifi_home_presence import (
     history_row_geofence_inside,
+    home_geofence_ids,
     wifi_home_geofence_ids,
     wifi_home_presence_applies,
 )
@@ -1963,6 +1964,14 @@ class RuleEvaluator:
             # deferred-action drain after the actions already ran and before their rows are deleted.
             _LOGGER.exception("[rules] could not store visitor-mode skip status rule_id=%s", rule_id)
 
+    def _entered_home_geofence(self, transitions: dict[str, GeofenceTransition]) -> bool:
+        """Return whether ``transitions`` holds an enter edge of a geofence that stands for home."""
+        entered = {geofence_id for geofence_id, transition in transitions.items() if transition.entered}
+        if not entered or self._cache_path is None:
+            return False
+        home_ids = home_geofence_ids(load_settings_location(), list_geofences(self._cache_path))
+        return not entered.isdisjoint(home_ids)
+
     def _skip_for_vacation_mode(
         self,
         rule: RuleOut,
@@ -1976,13 +1985,12 @@ class RuleEvaluator:
         things off, still runs), a dry run changes no device and is never held, and a rule with
         ``run_during_vacation`` is never held. Nothing about the rule's
         cooldown or daily cap is consumed, so it fires normally once the latch disarms. A rule woken by someone
-        entering a geofence is never held: an arrival means the house is not empty, even when the latch (which has
-        its own accuracy limit) has not disarmed yet, and the arrival edge is not replayed later. A failure to read the
+        entering the home geofence is never held: the house is not empty, even when the latch (which has its own
+        accuracy limit) has not disarmed yet, and the arrival edge is not replayed later. An enter edge of any other
+        geofence does not count. A failure to read the
         latch or its settings fails open (the rule runs) and is logged.
         """
         if rule.run_during_vacation or rule.dry_run or self._cache_path is None:
-            return False
-        if transitions and any(transition.entered for transition in transitions.values()):
             return False
         if not any(action.action.direction() == RuleActionDirection.ON for action in rule.device_actions):
             return False
@@ -1990,6 +1998,8 @@ class RuleEvaluator:
             if not load_vacation_mode_settings().enabled:
                 return False
             if not load_vacation_mode_state(self._cache_path).armed:
+                return False
+            if transitions and self._entered_home_geofence(transitions):
                 return False
         except Exception:
             _LOGGER.exception("[vacation] could not read the latch; running rule_id=%s as usual", rule.id)
