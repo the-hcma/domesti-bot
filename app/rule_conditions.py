@@ -55,6 +55,7 @@ from app.device_enums import (
     DeviceConditionState,
     DeviceFamilyId,
     Ep1ReadingComparison,
+    RuleActionDirection,
     RuleEvaluationCause,
     RuleTrigger,
 )
@@ -72,6 +73,7 @@ from app.rule_actions import (
     lookup_preferred_label,
 )
 from app.rule_validation import resolve_device_ref_to_backend_id, resolve_roster_user_id
+from app.time_display import format_local_with_utc
 from app.users_together import (
     DEFAULT_CARRY_MIN_CONFIDENCE,
     ApartBasis,
@@ -139,6 +141,9 @@ class RuleEvaluationContext:
     device_manual_off_at: dict[tuple[DeviceFamilyId, str], float] = field(
         default_factory=dict,
     )
+    # End of the presence-sensor grace a late arrival started (domesti-bot#1034); ``None`` when there has been no
+    # late arrival or the grace is off. While ``now`` is before it, EP1 "clear for N seconds" is not met.
+    arrival_grace_until: float | None = None
     device_state: DeviceManagersState | None = None
     # The bool change that woke this ``device_state`` pass, if any; only
     # ``devices_any_transitioned_to_state`` reads it.
@@ -1046,9 +1051,13 @@ def _evaluate_all(
 ) -> RuleConditionStatusOut:
     children = [_evaluate_condition(child, rule, ctx) for child in condition.conditions]
     met = all(child.met for child in children)
+    unmet = [child for child in children if not child.met]
+    detail = "All nested conditions met" if met else "Waiting on nested conditions"
+    if unmet and all(_grace_held(child) for child in unmet):
+        detail = f"{detail} ({'; '.join(child.detail for child in unmet)})"
     return RuleConditionStatusOut(
         condition=condition,
-        detail="All nested conditions met" if met else "Waiting on nested conditions",
+        detail=detail,
         label="All of",
         met=met,
     )
@@ -1075,6 +1084,9 @@ def _evaluate_any(
     else:
         met = any(child.met for child in children)
         detail = "At least one nested condition met" if met else "No nested conditions met yet"
+        held = [child for child in children if _grace_held(child)]
+        if not met and held:
+            detail = f"{detail} ({'; '.join(child.detail for child in held)})"
     return RuleConditionStatusOut(
         condition=condition,
         detail=detail,
@@ -1371,6 +1383,83 @@ def _evaluate_devices_any_in_state(
     )
 
 
+ARRIVAL_GRACE_DETAIL = "arrival grace"
+
+
+def _turns_things_off_only(rule: RuleOut) -> bool:
+    """Return whether ``rule`` has an off-direction device action and none that turns something on."""
+    directions = {action.action.direction() for action in rule.device_actions}
+    return RuleActionDirection.OFF in directions and RuleActionDirection.ON not in directions
+
+
+def arrival_grace_end_for(
+    rule: RuleOut,
+    *,
+    family_id: DeviceFamilyId,
+    state: DeviceConditionState,
+    ctx: RuleEvaluationContext,
+) -> float | None:
+    """Return the end of the late-arrival grace when it applies to this check, else ``None``.
+
+    It applies to an EP1 "clear" check of a rule that turns things off: a rule that turns something on because a
+    room is clear is not held, since the people who just arrived want those lights. Only a rule with the
+    ``dwell_satisfied`` trigger is held, because only the dwell sweep tries it again once the grace ends; a rule
+    that runs only on a schedule would miss its run, so it is judged as before.
+    """
+    if ctx.arrival_grace_until is None or RuleTrigger.DWELL_SATISFIED not in rule.triggers:
+        return None
+    if family_id != DeviceFamilyId.EP1 or state != DeviceConditionState.CLEAR:
+        return None
+    if not _turns_things_off_only(rule):
+        return None
+    return ctx.arrival_grace_until
+
+
+def _format_grace_end(grace_until: float, ctx: RuleEvaluationContext) -> str:
+    return format_local_with_utc(grace_until, timezone=ctx.timezone)
+
+
+def _grace_held(row: RuleConditionStatusOut) -> bool:
+    """Return whether an unmet row is held by the grace: an EP1 dwell check, or a group carrying that detail."""
+    return (
+        not row.met
+        and isinstance(
+            row.condition,
+            DevicesAnyInStateForSCondition | AllConditionsCondition | AnyConditionsCondition,
+        )
+        and ARRIVAL_GRACE_DETAIL in row.detail
+    )
+
+
+def arrival_grace_holds(
+    rule: RuleOut,
+    evaluation: RuleEvaluationResult,
+    ctx: RuleEvaluationContext,
+) -> bool:
+    """Return whether the arrival grace is the only thing keeping a rule from firing.
+
+    True when every unmet condition is an EP1 dwell check that reported the grace; any other unmet condition
+    would keep the rule from firing with or without it, so the skip is not labelled as the grace. As in
+    :func:`manual_off_holds`, an edge-triggered rule's geofence rows describe the event and never count.
+    """
+    edge_pass = RuleTrigger.EDGE_TRUE in rule.triggers and ctx.triggered_by == RuleEvaluationCause.EDGE
+    unmet = [
+        row
+        for row in evaluation.conditions
+        if not row.met and not (edge_pass and not _counts_for_steady_armed_state(row.condition))
+    ]
+    return bool(unmet) and all(_grace_held(row) for row in unmet)
+
+
+def in_evening_window(ctx: RuleEvaluationContext, *, offset_minutes: int) -> bool:
+    """Return whether ``ctx.now`` is in the evening window: ``offset_minutes`` after sunset until midnight."""
+    return _is_in_after_sunset_window(
+        _local_minutes_from_dt(ctx.now),
+        _local_minutes_from_iso(ctx.sun.sunset_at, ctx.timezone),
+        offset_minutes,
+    )
+
+
 def _evaluate_devices_any_in_state_for_s(
     condition: DevicesAnyInStateForSCondition,
     rule: RuleOut,
@@ -1409,6 +1498,17 @@ def _evaluate_devices_any_in_state_for_s(
             pending_labels.append(f"{device_label} (dwell not started)")
             continue
         effective_since = since if eligible_since is None else max(since, eligible_since)
+        grace_until = arrival_grace_end_for(rule, family_id=ref.family_id, state=condition.state, ctx=ctx)
+        if grace_until is not None:
+            if now_epoch >= grace_until:
+                effective_since = max(effective_since, grace_until)
+            elif now_epoch - effective_since >= condition.min_duration_s:
+                # Only a check the clear streak alone would satisfy is reported as held by the grace; a shorter
+                # streak keeps its real elapsed time in the detail.
+                pending_labels.append(
+                    f"{device_label} ({ARRIVAL_GRACE_DETAIL} until {_format_grace_end(grace_until, ctx)})",
+                )
+                continue
         elapsed_s = now_epoch - effective_since
         elapsed_label = _format_dwell_elapsed_s(elapsed_s)
         if elapsed_s >= condition.min_duration_s:

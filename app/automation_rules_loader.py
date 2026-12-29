@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
+from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, ValidatorFunctionWrapHandler, field_validator
 
 from app.api.schemas import (
+    ArrivalGraceSettingsOut,
     RuleOut,
     SettingsLocationIn,
     SettingsLocationOut,
@@ -24,6 +27,12 @@ _AUTOMATION_RULES_FILENAME = "automation-rules.json"
 AutomationRulesSource = Literal["operator", "example"]
 
 
+@lru_cache(maxsize=16)
+def _report_arrival_grace_problem(problem: str) -> None:
+    """Log one invalid ``arrival_grace`` problem once (the cache is the memory), without a traceback."""
+    logging.getLogger(__name__).warning("[arrival-grace] invalid arrival_grace settings; the grace is off: %s", problem)
+
+
 class AutomationRulesBundle(BaseModel):
     """On-disk rule bundle (``automation-rules.json`` or the committed example)."""
 
@@ -32,6 +41,25 @@ class AutomationRulesBundle(BaseModel):
     device_id_resolution: DeviceIdResolution = DeviceIdResolution.MAC
     rules: list[RuleOut]
     settings_location: SettingsLocationOut
+    arrival_grace: ArrivalGraceSettingsOut = Field(
+        default_factory=ArrivalGraceSettingsOut,
+    )
+
+    @field_validator("arrival_grace", mode="wrap")
+    @classmethod
+    def _invalid_arrival_grace_turns_only_the_grace_off(
+        cls,
+        value: object,
+        handler: ValidatorFunctionWrapHandler,
+    ) -> ArrivalGraceSettingsOut:
+        """A bad ``arrival_grace`` block disables the grace; it must not stop every other automation."""
+        try:
+            return handler(value)
+        except ValidationError as exc:
+            # The bundle is parsed many times a minute; say it once per distinct problem.
+            _report_arrival_grace_problem(str(exc))
+            return ArrivalGraceSettingsOut(enabled=False)
+
     vacation_mode: VacationModeSettingsOut = Field(
         default_factory=VacationModeSettingsOut,
     )
@@ -124,6 +152,11 @@ def load_home_location(*, path: Path | None = None) -> HomeLocationRef:
 def load_settings_location(*, path: Path | None = None) -> SettingsLocationOut:
     """Return home / timezone settings from the automation rules bundle."""
     return load_automation_rules_bundle(path=path).settings_location
+
+
+def load_arrival_grace_settings(*, path: Path | None = None) -> ArrivalGraceSettingsOut:
+    """Return the late-arrival grace config from the automation rules bundle."""
+    return load_automation_rules_bundle(path=path).arrival_grace
 
 
 def load_vacation_mode_settings(*, path: Path | None = None) -> VacationModeSettingsOut:
