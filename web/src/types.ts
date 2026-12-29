@@ -703,6 +703,11 @@ interface RuleOutShared {
    * mark covers the waking device (UI or rule action).
    */
   ignore_expected_device_changes?: boolean;
+  /**
+   * While vacation mode is on, a rule that turns something on is skipped unless
+   * this is true (the editor keeps it when saving).
+   */
+  run_during_vacation?: boolean;
 }
 
 export type RuleOut = RuleOutShared;

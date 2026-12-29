@@ -28,12 +28,13 @@ from __future__ import annotations
 import logging
 import threading
 import time
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from html import escape
 from pathlib import Path
 
-from app.api.schemas import VacationModeSettingsOut, normalized_vacation_notification_emails
+from app.api.schemas import UserLocationOut, VacationModeSettingsOut, normalized_vacation_notification_emails
 from app.automation_rules_loader import (
     load_settings_location,
     load_vacation_mode_settings,
@@ -56,7 +57,7 @@ from app.outbound_email import (
     provenance_footer,
     record_outbound_smtp_failure,
 )
-from app.presence_store import _haversine_m, list_user_locations
+from app.presence_store import UserLocationRecord, _haversine_m, list_user_locations
 from app.rule_conditions import (
     RuleEvaluationContext,
     users_any_inside_home_geofence,
@@ -91,6 +92,10 @@ class VacationModeTickResult:
     near_since: float | None
     transitioned_to: bool | None
     """``True`` arm edge, ``False`` disarm edge, ``None`` no edge."""
+    fail_safe_disarm: bool = False
+    """True when the disarm came from a missing home geofence, not from an arrival."""
+    observed_facts: tuple[str, ...] | None = None
+    """Distance lines for the transition mail, captured when the latch changed (``None``: read at send time)."""
 
 
 def build_vacation_mode_anomaly_bodies(
@@ -157,8 +162,12 @@ def build_vacation_mode_transition_bodies(
     settings: VacationModeSettingsOut,
     source: VacationEmailSource,
     cache_path: Path | None = None,
+    observed_facts: list[str] | None = None,
 ) -> tuple[str, str]:
-    """Return ``(plain_text, html)`` bodies for a vacation on/off notification."""
+    """Return ``(plain_text, html)`` bodies for a vacation on/off notification.
+
+    ``observed_facts`` are the distance lines captured when the latch changed; without them they are read now.
+    """
     users_label = _format_vacation_user_ids(settings.user_ids)
     home_label = _format_vacation_home_label()
     is_test = source == VacationEmailSource.SETTINGS_TEST
@@ -176,9 +185,10 @@ def build_vacation_mode_transition_bodies(
             f"Distance from home: {distance_label}",
             f"Wait before turning on: {wait_label}",
             f"Home: {home_label}",
-            *_vacation_observed_distance_facts(
-                cache_path=cache_path,
-                user_ids=settings.user_ids,
+            *(
+                observed_facts
+                if observed_facts is not None
+                else _vacation_observed_distance_facts(cache_path=cache_path, user_ids=settings.user_ids)
             ),
         ]
     else:
@@ -188,9 +198,10 @@ def build_vacation_mode_transition_bodies(
             f"People: {users_label}",
             "Disarm: home geofence arrival",
             f"Home: {home_label}",
-            *_vacation_observed_distance_facts(
-                cache_path=cache_path,
-                user_ids=settings.user_ids,
+            *(
+                observed_facts
+                if observed_facts is not None
+                else _vacation_observed_distance_facts(cache_path=cache_path, user_ids=settings.user_ids)
             ),
         ]
 
@@ -454,6 +465,7 @@ def send_vacation_mode_transition_email(
     armed: bool,
     settings: VacationModeSettingsOut,
     source: VacationEmailSource = VacationEmailSource.LATCH,
+    observed_facts: list[str] | None = None,
 ) -> bool:
     """Email configured recipients that vacation mode turned on or off.
 
@@ -483,6 +495,7 @@ def send_vacation_mode_transition_email(
         settings=settings,
         source=source,
         cache_path=cache_path,
+        observed_facts=observed_facts,
     )
     if source == VacationEmailSource.SETTINGS_TEST:
         subject = "domesti-bot [test] vacation mode on" if armed else "domesti-bot [test] vacation mode off"
@@ -522,16 +535,61 @@ def send_vacation_mode_transition_email(
     return True
 
 
+def notify_vacation_transition(
+    cache_path: Path,
+    *,
+    result: VacationModeTickResult,
+    settings: VacationModeSettingsOut,
+) -> None:
+    """Email the arm or disarm edge of ``result`` (a no-op without one) the way the latch tick does."""
+    if result.transitioned_to is None:
+        return
+    # Fail-safe disarm is not a home arrival — do not send the usual
+    # "entered the home geofence" transition body.
+    if result.fail_safe_disarm:
+        _LOGGER.info(
+            "[vacation] transition email skipped — fail-safe disarm (no home geofence)",
+        )
+    elif settings.notify_on_transition:
+        try:
+            send_vacation_mode_transition_email(
+                cache_path,
+                armed=result.transitioned_to,
+                settings=settings,
+                source=VacationEmailSource.LATCH,
+                observed_facts=list(result.observed_facts) if result.observed_facts is not None else None,
+            )
+        except Exception as exc:
+            operator_alert_store.record_smtp_notification_failure(
+                message=(
+                    f"Vacation mode transition email failed after latch update (armed={result.transitioned_to}): {exc}"
+                ),
+                reason_code="vacation_transition_email_failed",
+            )
+            _LOGGER.exception(
+                "[vacation] transition email raised after latch update armed=%s",
+                result.transitioned_to,
+            )
+    else:
+        _LOGGER.info(
+            "[vacation] transition email skipped — notify_on_transition=false armed=%s",
+            result.transitioned_to,
+        )
+
+
 def tick_vacation_mode(
     cache_path: Path,
     *,
     ctx: RuleEvaluationContext,
     now: float,
     settings: VacationModeSettingsOut,
+    send_email: bool = True,
 ) -> VacationModeTickResult | None:
     """Evaluate, persist, and email vacation-mode edges when enabled.
 
-    Returns ``None`` when vacation mode is disabled (latch untouched).
+    Returns ``None`` when vacation mode is disabled (latch untouched). With ``send_email`` false the edge is
+    persisted but no mail is sent; the caller sends it later with :func:`notify_vacation_transition`, so a slow
+    mail server cannot hold up what must happen right after the latch changes.
     """
     if not settings.enabled:
         return None
@@ -603,6 +661,19 @@ def tick_vacation_mode(
             far_since=result.far_since,
             near_since=result.near_since,
         )
+    result = replace(result, fail_safe_disarm=fail_safe_disarm)
+    if result.transitioned_to is not None and not send_email:
+        # The mail is sent later, after other work; record where everyone was when the latch changed.
+        result = replace(
+            result,
+            observed_facts=tuple(
+                _vacation_observed_distance_facts(
+                    cache_path=cache_path,
+                    user_ids=settings.user_ids,
+                    locations=ctx.user_locations,
+                ),
+            ),
+        )
     if result.transitioned_to is not None:
         _LOGGER.info(
             "[vacation] mode %s (hysteresis_s=%s min_distance_m=%s user_ids=%s)",
@@ -611,37 +682,8 @@ def tick_vacation_mode(
             settings.min_distance_m,
             ",".join(settings.user_ids),
         )
-        # Fail-safe disarm is not a home arrival — do not send the usual
-        # "entered the home geofence" transition body.
-        if fail_safe_disarm:
-            _LOGGER.info(
-                "[vacation] transition email skipped — fail-safe disarm (no home geofence)",
-            )
-        elif settings.notify_on_transition:
-            try:
-                send_vacation_mode_transition_email(
-                    cache_path,
-                    armed=result.transitioned_to,
-                    settings=settings,
-                    source=VacationEmailSource.LATCH,
-                )
-            except Exception as exc:
-                operator_alert_store.record_smtp_notification_failure(
-                    message=(
-                        "Vacation mode transition email failed after latch update "
-                        f"(armed={result.transitioned_to}): {exc}"
-                    ),
-                    reason_code="vacation_transition_email_failed",
-                )
-                _LOGGER.exception(
-                    "[vacation] transition email raised after latch update armed=%s",
-                    result.transitioned_to,
-                )
-        else:
-            _LOGGER.info(
-                "[vacation] transition email skipped — notify_on_transition=false armed=%s",
-                result.transitioned_to,
-            )
+        if send_email:
+            notify_vacation_transition(cache_path, result=result, settings=settings)
     return result
 
 
@@ -819,8 +861,12 @@ def _vacation_observed_distance_facts(
     *,
     cache_path: Path | None,
     user_ids: list[str],
+    locations: Mapping[str, UserLocationOut | UserLocationRecord] | None = None,
 ) -> list[str]:
-    """Return per-user observed distance-from-home lines when locations are known."""
+    """Return per-user observed distance-from-home lines when locations are known.
+
+    ``locations`` is the snapshot the latch decision used; without it the stored locations are read now.
+    """
     if cache_path is None:
         return []
     try:
@@ -833,19 +879,23 @@ def _vacation_observed_distance_facts(
         return []
     if home is None:
         return []
-    try:
-        locations = list_user_locations(cache_path)
-    except Exception:
-        _LOGGER.exception(
-            "[vacation] failed to load user locations for observed-distance email facts",
-        )
-        return []
+    known: Mapping[str, UserLocationOut | UserLocationRecord]
+    if locations is not None:
+        known = locations
+    else:
+        try:
+            known = list_user_locations(cache_path)
+        except Exception:
+            _LOGGER.exception(
+                "[vacation] failed to load user locations for observed-distance email facts",
+            )
+            return []
     lines: list[str] = []
     for user_id in user_ids:
         cleaned = user_id.strip()
         if cleaned == "":
             continue
-        row = locations.get(cleaned)
+        row = known.get(cleaned)
         if row is None:
             lines.append(f"Observed distance ({cleaned}): unknown (no last location)")
             continue

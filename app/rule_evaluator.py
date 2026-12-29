@@ -32,6 +32,7 @@ from app.api.schemas import (
     UsersOutsideGeofenceCondition,
     UsersOutsideGeofenceForSCondition,
     UsersTogetherCondition,
+    VacationModeSettingsOut,
     normalized_rule_notification_emails,
 )
 from app.astronomical_phrasing import (
@@ -70,6 +71,7 @@ from app.device_enums import (
     DeviceConditionState,
     DeviceFamilyId,
     Ep1ReadingMetric,
+    RuleActionDirection,
     RuleActionSkipReason,
     RuleEvaluationCause,
     RuleEvaluationOutcome,
@@ -179,10 +181,12 @@ from app.stale_device_display_name_email import maybe_send_stale_display_name_di
 from app.time_display import format_local_with_utc
 from app.together_tracker import TogetherKey, TogetherTracker, format_together_event
 from app.users_together import STATIONARY_REPORT_WINDOW_S, TogetherParams, UnknownReason
-from app.vacation_mode import tick_vacation_mode
+from app.vacation_mode import VacationModeTickResult, notify_vacation_transition, tick_vacation_mode
+from app.vacation_mode_store import load_vacation_mode_state
 from app.visitor_mode import restored_visitor_skip_actions, visitor_skip_status_detail
 from app.wifi_home_presence import (
     history_row_geofence_inside,
+    home_geofence_ids,
     wifi_home_geofence_ids,
     wifi_home_presence_applies,
 )
@@ -193,6 +197,10 @@ RULE_DWELL_STREAK_LOG = "[rules] dwell-streak family_id=%s device_id=%s state=%s
 RULE_DWELL_STREAK_RESET_LOG = "[rules] dwell-streak-reset family_id=%s device_id=%s prior_state=%s reason=%s"
 # Skip reason logged when only a device_not_manually_off_within hold blocks a rule.
 RULE_SKIP_REASON_MANUAL_OFF_HOLD = "held_off_manual_off"
+# Skip reason recorded when the vacation-mode latch is armed and a rule would turn something on.
+RULE_SKIP_REASON_VACATION_MODE = "vacation_mode"
+# How long close() waits for a deferred vacation transition mail that is still being sent.
+_VACATION_EMAIL_CLOSE_WAIT_S = 10.0
 # Minimum gap before retrying a held-off notice whose send failed, so an SMTP
 # outage does not stall evaluation with a blocked send on every trigger.
 _HELD_OFF_RETRY_AFTER_S = 300.0
@@ -364,6 +372,9 @@ class RuleEvaluator:
         self._scheduled_outside_dwell_consumed: dict[tuple[str, str, str], int] = {}
         self._stop = asyncio.Event()
         self._tick_task: asyncio.Task[None] | None = None
+        self._vacation_email_tasks: set[asyncio.Task[None]] = set()
+        # Sends one transition mail at a time in the order the latch changed (asyncio locks are first-come).
+        self._vacation_email_lock = asyncio.Lock()
         self._load_persisted_rule_state()
         self._seed_geofence_state()
         self._seed_scheduled_dwell_consumed_from_persisted_fire()
@@ -386,6 +397,9 @@ class RuleEvaluator:
             with contextlib.suppress(asyncio.CancelledError):
                 await self._tick_task
         self._tick_task = None
+        if self._vacation_email_tasks:
+            # A mail already handed to a worker thread cannot be cancelled; give it a bounded moment to finish.
+            await asyncio.wait(set(self._vacation_email_tasks), timeout=_VACATION_EMAIL_CLOSE_WAIT_S)
 
     def deferred_accuracy_edge_snapshots_for_user(
         self,
@@ -1246,6 +1260,14 @@ class RuleEvaluator:
                     left=deferred.event == "left",
                 ),
             }
+            if self._skip_for_vacation_mode(
+                rule,
+                log_user_ids=owner_id,
+                edge_user_id=owner_id,
+                transitions=transitions,
+            ):
+                # Held, so not fired: the rule can still be judged for another edge of this update.
+                continue
             noticed_at = deferred.observed_at
             eligible_since = rule_eligible_since(rule, ctx)
             if eligible_since is not None:
@@ -1258,6 +1280,7 @@ class RuleEvaluator:
                 log_user_ids=owner_id,
                 noticed_at=noticed_at,
                 transitions=transitions,
+                vacation_checked=True,
             )
             fired_rule_ids.add(rule.id)
         return fired_rule_ids
@@ -1535,7 +1558,15 @@ class RuleEvaluator:
         noticed_at: float | None = None,
         transitions: dict[str, GeofenceTransition],
         trigger_device_display: str | None = None,
+        vacation_checked: bool = False,
     ) -> None:
+        if not vacation_checked and self._skip_for_vacation_mode(
+            rule,
+            log_user_ids=log_user_ids,
+            edge_user_id=edge_user_id,
+            transitions=transitions,
+        ):
+            return
         runtime = self._rule_state.setdefault(rule.id, _RuleRuntimeState())
         started = time.monotonic()
         errors: list[str] = []
@@ -1867,29 +1898,36 @@ class RuleEvaluator:
                 break
             except TimeoutError:
                 pass
-            self._last_run_at = self._now_fn()
-            self._next_sun_check_at = self._last_run_at + _RULE_EVALUATOR_MAX_IDLE_S
-            try:
-                async with self._process_lock:
-                    self._prune_stale_deferred_device_actions()
-                    await self._flush_ready_pending_fire_notifications()
-                    self._refresh_astronomical_schedules_for_new_day()
-                    self._refresh_local_time_window_schedules_for_new_day()
-                    self._refresh_after_local_time_schedules_for_new_day()
-                    await self._evaluate_scheduled_rules()
-                    timezone = ZoneInfo(load_settings_location().timezone)
-                    ctx = await self._build_evaluation_context(
-                        now=datetime.fromtimestamp(self._now_fn(), tz=timezone),
-                    )
-                    self._sync_all_device_dwell_streaks(ctx, self._now_fn())
-                    await self._maybe_process_device_dwell_satisfied()
-                    await self._maybe_request_locations_for_deferred_edges()
-                    await self._tick_vacation_mode(ctx, now=self._now_fn())
-                await self._maybe_send_stale_display_name_digest()
-            except asyncio.CancelledError:
-                raise
-            except Exception:
-                _LOGGER.exception("[rules] scheduled rule tick failed")
+            await self._run_periodic_pass()
+
+    async def _run_periodic_pass(self) -> None:
+        """Run one periodic pass: advance the vacation latch, then judge scheduled and dwell rules."""
+        self._last_run_at = self._now_fn()
+        self._next_sun_check_at = self._last_run_at + _RULE_EVALUATOR_MAX_IDLE_S
+        try:
+            async with self._process_lock:
+                self._prune_stale_deferred_device_actions()
+                await self._flush_ready_pending_fire_notifications()
+                self._refresh_astronomical_schedules_for_new_day()
+                self._refresh_local_time_window_schedules_for_new_day()
+                self._refresh_after_local_time_schedules_for_new_day()
+                timezone = ZoneInfo(load_settings_location().timezone)
+                ctx = await self._build_evaluation_context(
+                    now=datetime.fromtimestamp(self._now_fn(), tz=timezone),
+                )
+                # Advance the latch before any rule is judged, so a due turn-on neither runs just before the
+                # latch arms nor is held by a stale armed row after someone is back. The mail goes out from a
+                # background task, so SMTP never holds this lock.
+                await self._tick_vacation_mode(ctx, now=self._now_fn(), defer_email=True)
+                await self._evaluate_scheduled_rules()
+                self._sync_all_device_dwell_streaks(ctx, self._now_fn())
+                await self._maybe_process_device_dwell_satisfied()
+                await self._maybe_request_locations_for_deferred_edges()
+            await self._maybe_send_stale_display_name_digest()
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            _LOGGER.exception("[rules] scheduled rule tick failed")
 
     def _persist_rule_state(self, rule_id: str) -> None:
         cache_path = self._cache_path
@@ -1950,6 +1988,75 @@ class RuleEvaluator:
             # deferred-action drain after the actions already ran and before their rows are deleted.
             _LOGGER.exception("[rules] could not store visitor-mode skip status rule_id=%s", rule_id)
 
+    def _woken_by_home_arrival(
+        self,
+        rule: RuleOut,
+        *,
+        edge_user_id: str | None,
+        transitions: dict[str, GeofenceTransition],
+    ) -> bool:
+        """Return whether ``rule`` is being fired by ``edge_user_id`` entering a geofence that stands for home.
+
+        Only an enter edge the rule's own conditions name for that user counts, so another geofence entered in the
+        same update, or an edge of another user, never exempts an unrelated rule.
+        """
+        if edge_user_id is None or not transitions or self._cache_path is None:
+            return False
+        entered = {
+            geofence_id
+            for geofence_id, event in _collect_geofence_edge_intents(rule.conditions.all, edge_user_id, transitions)
+            if event == "entered"
+        }
+        if not entered:
+            return False
+        home_ids = home_geofence_ids(load_settings_location(), list_geofences(self._cache_path))
+        return not entered.isdisjoint(home_ids)
+
+    def _skip_for_vacation_mode(
+        self,
+        rule: RuleOut,
+        *,
+        log_user_ids: str,
+        edge_user_id: str | None = None,
+        transitions: dict[str, GeofenceTransition] | None = None,
+    ) -> bool:
+        """Return whether the armed vacation latch keeps ``rule`` from firing, and record why.
+
+        Only a rule with a turn-on, resume or open device action is held: an alert rule, or one that only turns
+        things off, still runs, a dry run changes no device and is never held, and a rule with
+        ``run_during_vacation`` is never held. Nothing about the rule's cooldown or daily cap is consumed, so it
+        fires normally once the latch disarms.
+
+        A rule woken by ``edge_user_id`` entering the home geofence is never held, when that enter edge is one the
+        rule's own conditions name for that user: the house is not empty, even when the latch (which has its own
+        accuracy limit) has not disarmed yet, and the arrival edge is not replayed later. An enter edge of any
+        other geofence or user does not count.
+
+        A failure to read the latch or its settings fails open (the rule runs) and is logged.
+        """
+        if rule.run_during_vacation or rule.dry_run or self._cache_path is None:
+            return False
+        if not any(action.action.direction() == RuleActionDirection.ON for action in rule.device_actions):
+            return False
+        try:
+            # The latch row is one small read; the settings parse the whole rules bundle, so only an armed latch
+            # (the rare case) pays for it.
+            if not load_vacation_mode_state(self._cache_path).armed:
+                return False
+            vacation_settings = load_vacation_mode_settings()
+            # With no users the tick does not maintain the latch, so an armed latch would hold rules forever.
+            if not vacation_settings.enabled or not vacation_settings.user_ids:
+                return False
+            if transitions and self._woken_by_home_arrival(rule, edge_user_id=edge_user_id, transitions=transitions):
+                return False
+        except Exception:
+            _LOGGER.exception("[vacation] could not read the latch; running rule_id=%s as usual", rule.id)
+            return False
+        detail = "Held because vacation mode was on; set run_during_vacation on the rule to run it while away"
+        _log_rule_skipped(rule.id, log_user_ids, reason=RULE_SKIP_REASON_VACATION_MODE, detail=detail)
+        self._record_rule_skipped(rule.id, detail=detail, reason=RULE_SKIP_REASON_VACATION_MODE)
+        return True
+
     def _record_rule_evaluation(
         self,
         rule_id: str,
@@ -2003,16 +2110,32 @@ class RuleEvaluator:
         for rule_id in stale_rule_ids:
             self._cancel_deferred_device_actions_for_rule(rule_id)
 
+    async def _send_vacation_transition_email(
+        self,
+        cache_path: Path,
+        result: VacationModeTickResult,
+        settings: VacationModeSettingsOut,
+    ) -> None:
+        """Send a deferred latch transition mail in a worker thread; never raises."""
+        try:
+            async with self._vacation_email_lock:
+                await asyncio.to_thread(notify_vacation_transition, cache_path, result=result, settings=settings)
+        except Exception:
+            _LOGGER.exception("[vacation] deferred transition email failed armed=%s", result.transitioned_to)
+
     async def _tick_vacation_mode(
         self,
         ctx: RuleEvaluationContext,
         *,
         now: float,
+        defer_email: bool = False,
     ) -> None:
         """Advance the vacation-mode latch from periodic and location ticks.
 
         Runs the tick (including possible SMTP) via ``asyncio.to_thread`` so a
-        slow mail server does not block the evaluator event loop.
+        slow mail server does not block the evaluator event loop. With ``defer_email`` the transition mail is
+        sent from a background task instead, so a caller that must act on the new latch state right away (the
+        arrival rules) never waits for SMTP.
         """
         cache_path = self._cache_path
         if cache_path is None:
@@ -2022,16 +2145,67 @@ class RuleEvaluator:
         except Exception:
             _LOGGER.exception("[vacation] failed to load vacation_mode settings")
             return
+        if not defer_email:
+            try:
+                await asyncio.to_thread(
+                    tick_vacation_mode,
+                    cache_path,
+                    ctx=ctx,
+                    now=now,
+                    settings=settings,
+                )
+            except Exception:
+                _LOGGER.exception("[vacation] latch tick failed")
+            return
+        # The tick and its mail run as one task that is tracked before the first await, so a cancelled caller
+        # (shutdown) cannot lose a transition the worker already persisted, and close() waits for it. The caller
+        # waits only for the tick, never for SMTP.
+        ticked: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        operation = asyncio.create_task(self._tick_then_email(cache_path, ctx, now, settings, ticked))
+        self._vacation_email_tasks.add(operation)
+        operation.add_done_callback(self._vacation_email_tasks.discard)
+        # Also release the waiter when the task ends without running (cancelled before its first step), so a
+        # cancelled caller waiting below can never hang.
+        operation.add_done_callback(lambda _task: ticked.done() or ticked.set_result(None))
         try:
-            await asyncio.to_thread(
+            await asyncio.shield(ticked)
+        except asyncio.CancelledError:
+            # The worker still writes the latch; wait for that write before letting the cancellation go on, so a
+            # newer update cannot be overwritten by this older tick after it released the lock.
+            # An ordinary cancellation waits for the write however long it takes, so latch ticks stay ordered.
+            # Only shutdown (close() sets _stop first) is bounded, so a tick behind a slow writer cannot hold it up.
+            drain_s = _VACATION_EMAIL_CLOSE_WAIT_S if self._stop.is_set() else None
+            _, still_pending = await asyncio.wait({ticked}, timeout=drain_s)
+            if still_pending:
+                _LOGGER.warning("[vacation] the latch write was still running after the caller was cancelled")
+            raise
+
+    async def _tick_then_email(
+        self,
+        cache_path: Path,
+        ctx: RuleEvaluationContext,
+        now: float,
+        settings: VacationModeSettingsOut,
+        ticked: asyncio.Future[None],
+    ) -> None:
+        """Run one latch tick without mail, release ``ticked``, then send the transition mail if there was one."""
+        result: VacationModeTickResult | None = None
+        try:
+            result = await asyncio.to_thread(
                 tick_vacation_mode,
                 cache_path,
                 ctx=ctx,
                 now=now,
                 settings=settings,
+                send_email=False,
             )
         except Exception:
             _LOGGER.exception("[vacation] latch tick failed")
+        finally:
+            if not ticked.done():
+                ticked.set_result(None)
+        if result is not None and result.transitioned_to is not None:
+            await self._send_vacation_transition_email(cache_path, result, settings)
 
     def _track_togetherness(
         self,
@@ -2253,6 +2427,9 @@ class RuleEvaluator:
         ctx = await self._build_evaluation_context(
             now=datetime.fromtimestamp(self._now_fn(), tz=UTC),
         )
+        # Advance the latch first: an arrival disarms it, and the arrival rules fired below must see it off. The
+        # transition mail goes out from a background task so SMTP never delays those rules.
+        await self._tick_vacation_mode(ctx, now=now, defer_email=True)
         self._track_togetherness(user_id, rules, ctx)
         deferred_fired_rule_ids = await self._attempt_deferred_accuracy_edge_fires(
             rules=rules,
@@ -2382,7 +2559,6 @@ class RuleEvaluator:
             now=now,
         )
         await self._maybe_process_dwell_satisfied(user_id)
-        await self._tick_vacation_mode(ctx, now=now)
         self._last_run_at = now
         self._next_sun_check_at = self._last_run_at + _RULE_EVALUATOR_MAX_IDLE_S
 
@@ -3138,6 +3314,9 @@ class RuleEvaluator:
                 )
                 self._record_rule_skipped(rule.id, detail=cooldown_detail, reason="cooldown")
                 continue
+            if self._skip_for_vacation_mode(rule, log_user_ids=log_user_ids):
+                # Not attempted: the debounce slot stays clear, so the same streak fires once the latch disarms.
+                continue
             timing = None if timing_by_rule_id is None else timing_by_rule_id.get(rule.id)
             noticed_at = now_epoch if timing is None else timing[0]
             device_state_changed_at = None if timing is None else timing[1]
@@ -3150,6 +3329,7 @@ class RuleEvaluator:
                 noticed_at=noticed_at,
                 transitions=transitions,
                 trigger_device_display=trigger_device_display,
+                vacation_checked=True,
             )
             attempted_rule_ids.add(rule.id)
         return attempted_rule_ids

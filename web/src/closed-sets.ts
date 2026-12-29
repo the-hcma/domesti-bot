@@ -260,6 +260,7 @@ export type RulesTabId = (typeof RulesTabId)[keyof typeof RulesTabId];
 
 /** Why a rule's device action was skipped (``last_skip_reason`` on the rule status). */
 export const RuleSkipReason = {
+  VacationMode: "vacation_mode",
   VisitorMode: "visitor_mode",
 } as const;
 export type RuleSkipReason = (typeof RuleSkipReason)[keyof typeof RuleSkipReason];

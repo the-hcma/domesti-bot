@@ -1024,6 +1024,8 @@ class RulesHubController {
           device_actions,
           // The editor has no dry-run control; keep it so editing never turns a dry run live.
           ...(existing?.dry_run === true ? { dry_run: true } : {}),
+          // Likewise keep a rule that is meant to run while vacation mode is on.
+          ...(existing?.run_during_vacation === true ? { run_during_vacation: true } : {}),
         };
         await this.dataSource.saveRule(rule);
         editor.remove();

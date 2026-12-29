@@ -2240,6 +2240,16 @@ class RuleOut(BaseModel):
         description="Recipients when notify_on_fire is true.",
     )
     notify_on_fire: bool
+    run_during_vacation: bool = Field(
+        default=False,
+        description=(
+            "While the vacation-mode latch is armed, a rule with a turn-on, resume or open device action "
+            "is skipped (``skipped reason=vacation_mode``) so nothing comes on in an empty house. "
+            "Set true for a rule that must still run while away. Rules with only off-direction "
+            "actions, or none (alerts), ``dry_run`` rules, and rules woken by someone entering the home "
+            "geofence always run."
+        ),
+    )
     schedule_cron: str | None = Field(
         default=None,
         description=(
