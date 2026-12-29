@@ -60,18 +60,20 @@ def test_the_rules_status_judges_rules_with_the_same_grace_as_the_evaluator(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("was_home_before", "expected_start"),
-    [(False, True), (True, False), (None, False)],
+    ("was_home_before", "wifi_counted_home", "expected_start"),
+    [(False, True, True), (True, True, False), (None, True, False), (False, False, False)],
 )
 async def test_a_wifi_home_arrival_without_an_enter_edge_starts_the_grace(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     was_home_before: bool | None,
+    wifi_counted_home: bool,
     expected_start: bool,
 ) -> None:
     """Either reconciler can move the user home with no ``entered`` transition; the presence is compared.
 
-    Already home (True) is no arrival, and an unknown presence (None, as after a restart) is never one.
+    Already home (True) is no arrival, and an unknown presence (None, as after a restart) is never one. A move home
+    that the real Wi-Fi rule does not count (an accurate GPS fix, as the fixture sends) is jitter, not an arrival.
     """
     fixture = build_fixture(tmp_path, monkeypatch, make_rule(), armed=False)
     patch_arrival_grace_settings(
@@ -89,6 +91,9 @@ async def test_a_wifi_home_arrival_without_an_enter_edge_starts_the_grace(
         return {}
 
     monkeypatch.setattr(evaluator, "_update_geofence_transitions", _reconcile_to_home)
+    if wifi_counted_home:
+        # Without this, the real rule judges the fixture's accurate, non-Wi-Fi fix: that is the GPS jitter case.
+        monkeypatch.setattr(evaluator, "_wifi_home_geofence_ids_applying", lambda *args, **kwargs: ["house"])
     arrive(fixture)
     await evaluator.on_location_update("henrique")
     started = load_last_arrival_at(fixture["db"])
