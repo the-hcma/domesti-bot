@@ -35,7 +35,7 @@ from app.api.schemas import (
     VacationModeSettingsOut,
     normalized_rule_notification_emails,
 )
-from app.arrival_grace_store import load_last_arrival_at, save_last_arrival_at
+from app.arrival_grace_store import load_arrival_grace_until, save_last_arrival_at
 from app.astronomical_phrasing import (
     SunTimingNote,
     describe_rule_sun_timing,
@@ -682,23 +682,7 @@ class RuleEvaluator:
         )
 
     def _load_arrival_grace_until(self) -> float | None:
-        """Return when the late-arrival presence-sensor grace ends (possibly already past), or ``None``.
-
-        A failure to read the state or settings fails open: no grace, so the rules judge as they did before.
-        """
-        if self._cache_path is None:
-            return None
-        try:
-            arrived_at = load_last_arrival_at(self._cache_path)
-            if arrived_at is None:
-                return None
-            settings = load_arrival_grace_settings()
-        except Exception:
-            _LOGGER.exception("[arrival-grace] could not read the grace state; judging rules without it")
-            return None
-        if not settings.enabled or settings.grace_s <= 0:
-            return None
-        return arrived_at + settings.grace_s
+        return load_arrival_grace_until(self._cache_path)
 
     async def _note_late_arrival(
         self,
@@ -706,19 +690,20 @@ class RuleEvaluator:
         transitions: dict[str, GeofenceTransition],
         *,
         now: float,
+        wifi_home_arrival: bool = False,
     ) -> RuleEvaluationContext:
         """Start (or restart) the presence-sensor grace when someone enters home in the evening window.
 
         Returns ``ctx`` with the new end of the grace, so the rules judged in this same update already see it.
         """
         cache_path = self._cache_path
-        if cache_path is None or not any(transition.entered for transition in transitions.values()):
+        if cache_path is None or not (wifi_home_arrival or any(t.entered for t in transitions.values())):
             return ctx
         try:
             settings = await asyncio.to_thread(load_arrival_grace_settings)
             if not settings.enabled or settings.grace_s <= 0:
                 return ctx
-            if not self._entered_any_home_geofence(transitions):
+            if not wifi_home_arrival and not self._entered_any_home_geofence(transitions):
                 return ctx
             if not in_evening_window(ctx, offset_minutes=settings.window_start_offset_minutes):
                 return ctx
@@ -815,20 +800,25 @@ class RuleEvaluator:
         *,
         dwell_accuracy_limit_m: int | None,
         observed_at: float,
-    ) -> None:
-        """Sync home geofence state from low-accuracy WiFi without enter edges."""
+    ) -> bool:
+        """Sync home geofence state from low-accuracy WiFi without enter edges.
+
+        Returns whether this report moved the user from away to home, which has no enter edge but still starts the
+        late-arrival grace.
+        """
+        became_home = False
         if not connection_type_is_wifi(location.connection_type):
-            return
+            return became_home
         settings = load_settings_location()
         target_ids = wifi_home_geofence_ids(settings, geofences)
         if not target_ids:
-            return
+            return became_home
         edge_accuracy_limit_m = _geofence_edge_accuracy_limit_m(list_automation_rules())
         wifi_accuracy_limit_m = edge_accuracy_limit_m
         if wifi_accuracy_limit_m is None:
             wifi_accuracy_limit_m = dwell_accuracy_limit_m
         if wifi_accuracy_limit_m is None:
-            return
+            return became_home
         home_wifi_ssid, home_wifi_bssid = _home_wifi_for_user(self._cache_path, user_id)
         for geofence in geofences:
             geofence_id = geofence.geofence_id
@@ -858,6 +848,7 @@ class RuleEvaluator:
             )
             was_inside = self._geofence_was_inside.get(key, False)
             if not was_inside:
+                became_home = True
                 self._geofence_was_inside[key] = True
                 self._drop_geofence_outside_since(key)
                 self._bump_geofence_presence_episode(user_id, geofence_id)
@@ -873,6 +864,7 @@ class RuleEvaluator:
                 geofence_id,
                 last_location_received_at=observed_at,
             )
+        return became_home
 
     def _backfill_geofence_state_for_key(
         self,
@@ -2491,7 +2483,7 @@ class RuleEvaluator:
             accuracy_limit_m=edge_accuracy_limit_m,
             dwell_accuracy_limit_m=dwell_accuracy_limit_m,
         )
-        self._apply_wifi_home_presence(
+        wifi_home_arrival = self._apply_wifi_home_presence(
             user_id,
             location,
             geofences,
@@ -2517,7 +2509,7 @@ class RuleEvaluator:
         # Advance the latch first: an arrival disarms it, and the arrival rules fired below must see it off. The
         # transition mail goes out from a background task so SMTP never delays those rules.
         await self._tick_vacation_mode(ctx, now=now, defer_email=True)
-        ctx = await self._note_late_arrival(ctx, transitions, now=now)
+        ctx = await self._note_late_arrival(ctx, transitions, now=now, wifi_home_arrival=wifi_home_arrival)
         self._track_togetherness(user_id, rules, ctx)
         deferred_fired_rule_ids = await self._attempt_deferred_accuracy_edge_fires(
             rules=rules,

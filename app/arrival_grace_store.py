@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 
 from sqlalchemy.orm import Session
 
+from app.automation_rules_loader import load_arrival_grace_settings
 from app.db.models import ArrivalGraceState
 from app.db.session import discovery_session, discovery_write
 
@@ -38,3 +40,26 @@ def save_last_arrival_at(path: Path, *, arrived_at: float) -> float:
 
     discovery_write(path, _write)
     return stored[-1]
+
+
+def load_arrival_grace_until(path: Path | None) -> float | None:
+    """Return when the late-arrival presence-sensor grace ends (possibly already past), or ``None``.
+
+    Shared by the evaluator and the rules status so both judge a rule the same way. A failure to read the state
+    or settings fails open: no grace, so the rules are judged as they were before.
+    """
+    if path is None:
+        return None
+    try:
+        arrived_at = load_last_arrival_at(path)
+        if arrived_at is None:
+            return None
+        settings = load_arrival_grace_settings()
+    except Exception:
+        logging.getLogger(__name__).exception(
+            "[arrival-grace] could not read the grace state; judging rules without it"
+        )
+        return None
+    if not settings.enabled or settings.grace_s <= 0:
+        return None
+    return arrived_at + settings.grace_s

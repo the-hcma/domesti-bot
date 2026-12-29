@@ -1051,9 +1051,13 @@ def _evaluate_all(
 ) -> RuleConditionStatusOut:
     children = [_evaluate_condition(child, rule, ctx) for child in condition.conditions]
     met = all(child.met for child in children)
+    unmet = [child for child in children if not child.met]
+    detail = "All nested conditions met" if met else "Waiting on nested conditions"
+    if unmet and all(_grace_held(child) for child in unmet):
+        detail = f"{detail} ({'; '.join(child.detail for child in unmet)})"
     return RuleConditionStatusOut(
         condition=condition,
-        detail="All nested conditions met" if met else "Waiting on nested conditions",
+        detail=detail,
         label="All of",
         met=met,
     )
@@ -1080,6 +1084,9 @@ def _evaluate_any(
     else:
         met = any(child.met for child in children)
         detail = "At least one nested condition met" if met else "No nested conditions met yet"
+        held = [child for child in children if _grace_held(child)]
+        if not met and held:
+            detail = f"{detail} ({'; '.join(child.detail for child in held)})"
     return RuleConditionStatusOut(
         condition=condition,
         detail=detail,
@@ -1410,6 +1417,18 @@ def _format_grace_end(grace_until: float, ctx: RuleEvaluationContext) -> str:
     return format_local_with_utc(grace_until, timezone=ctx.timezone)
 
 
+def _grace_held(row: RuleConditionStatusOut) -> bool:
+    """Return whether an unmet row is held by the grace: an EP1 dwell check, or a group carrying that detail."""
+    return (
+        not row.met
+        and isinstance(
+            row.condition,
+            DevicesAnyInStateForSCondition | AllConditionsCondition | AnyConditionsCondition,
+        )
+        and ARRIVAL_GRACE_DETAIL in row.detail
+    )
+
+
 def arrival_grace_holds(evaluation: RuleEvaluationResult) -> bool:
     """Return whether the arrival grace is the only thing keeping a rule from firing.
 
@@ -1417,10 +1436,7 @@ def arrival_grace_holds(evaluation: RuleEvaluationResult) -> bool:
     would keep the rule from firing with or without it, so the skip is not labelled as the grace.
     """
     unmet = [row for row in evaluation.conditions if not row.met]
-    return bool(unmet) and all(
-        isinstance(row.condition, DevicesAnyInStateForSCondition) and ARRIVAL_GRACE_DETAIL in row.detail
-        for row in unmet
-    )
+    return bool(unmet) and all(_grace_held(row) for row in unmet)
 
 
 def in_evening_window(ctx: RuleEvaluationContext, *, offset_minutes: int) -> bool:

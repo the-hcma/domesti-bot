@@ -16,6 +16,7 @@ from test_rule_evaluator_device_state import (
     _seed_presence_db,
     _write_bundle,
 )
+from vacation_gate_support import patch_arrival_grace_settings
 
 from app.api.schemas import ArrivalGraceSettingsOut, RuleDeviceActionOut
 from app.arrival_grace_store import save_last_arrival_at
@@ -46,10 +47,7 @@ async def test_sweep_fires_the_held_rule_after_the_grace_and_times_it_from_the_g
     db = tmp_path / "discovery.sqlite"
     _write_bundle(bundle, rule)
     monkeypatch.setenv("DOMESTI_AUTOMATION_RULES_FILE", str(bundle))
-    monkeypatch.setattr(
-        "app.rule_evaluator.load_arrival_grace_settings",
-        lambda: ArrivalGraceSettingsOut(enabled=True, grace_s=1800.0),
-    )
+    patch_arrival_grace_settings(monkeypatch, lambda: ArrivalGraceSettingsOut(enabled=True, grace_s=1800.0))
     clear_since = datetime(2026, 12, 28, 21, 30, tzinfo=_NY).timestamp()
     arrival = datetime(2026, 12, 28, 23, 37, tzinfo=_NY).timestamp()
     clock = {"now": clear_since}
@@ -98,10 +96,7 @@ async def test_a_late_arrival_rearms_a_shutdown_rule_that_already_fired_on_this_
     db = tmp_path / "discovery.sqlite"
     _write_bundle(bundle, rule)
     monkeypatch.setenv("DOMESTI_AUTOMATION_RULES_FILE", str(bundle))
-    monkeypatch.setattr(
-        "app.rule_evaluator.load_arrival_grace_settings",
-        lambda: ArrivalGraceSettingsOut(enabled=True, grace_s=1800.0),
-    )
+    patch_arrival_grace_settings(monkeypatch, lambda: ArrivalGraceSettingsOut(enabled=True, grace_s=1800.0))
     now = datetime(2026, 12, 28, 23, 37, tzinfo=_NY).timestamp()
     _seed_presence_db(db, now=now)
     state = _ep1_state(_FakeEp1Sensor(_EP1_MAC, "Office EP1", occupied=False))

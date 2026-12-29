@@ -9,10 +9,12 @@ from unittest.mock import MagicMock
 from zoneinfo import ZoneInfo
 
 import pytest
-from vacation_gate_support import arrive, build_fixture, make_rule, place_user
+from vacation_gate_support import arrive, build_fixture, make_rule, patch_arrival_grace_settings, place_user
 
 from app.api.schemas import (
     AfterLocalTimeCondition,
+    AllConditionsCondition,
+    AnyConditionsCondition,
     ArrivalGraceSettingsOut,
     DevicesAnyInStateForSCondition,
     RuleConditionDeviceRefOut,
@@ -180,7 +182,7 @@ async def test_an_evening_arrival_at_home_starts_the_grace_and_a_later_one_resta
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     fixture = build_fixture(tmp_path, monkeypatch, make_rule(), armed=False)
-    monkeypatch.setattr("app.rule_evaluator.load_arrival_grace_settings", lambda: _grace_settings())
+    patch_arrival_grace_settings(monkeypatch, lambda: _grace_settings())
     evaluator = fixture["evaluator"]
     arrive(fixture)
     first = fixture["clock"]["now"]
@@ -212,7 +214,7 @@ async def test_no_grace_outside_the_window_or_when_switched_off(
     why: str,
 ) -> None:
     fixture = build_fixture(tmp_path, monkeypatch, make_rule(), armed=False)
-    monkeypatch.setattr("app.rule_evaluator.load_arrival_grace_settings", lambda: settings)
+    patch_arrival_grace_settings(monkeypatch, lambda: settings)
     arrive(fixture)
     await fixture["evaluator"].on_location_update("henrique")
     assert load_last_arrival_at(fixture["db"]) is None, why
@@ -247,7 +249,7 @@ async def test_rules_judged_in_the_same_update_already_see_the_grace(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     fixture = build_fixture(tmp_path, monkeypatch, make_rule(), armed=False)
-    monkeypatch.setattr("app.rule_evaluator.load_arrival_grace_settings", lambda: _grace_settings())
+    patch_arrival_grace_settings(monkeypatch, lambda: _grace_settings())
     evaluator = fixture["evaluator"]
     ctx = await evaluator._build_evaluation_context(
         now=datetime.fromtimestamp(fixture["clock"]["now"], tz=ZoneInfo("UTC")),
@@ -267,7 +269,7 @@ async def test_entering_a_geofence_that_is_not_home_starts_no_grace(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     fixture = build_fixture(tmp_path, monkeypatch, make_rule(), armed=False)
-    monkeypatch.setattr("app.rule_evaluator.load_arrival_grace_settings", lambda: _grace_settings())
+    patch_arrival_grace_settings(monkeypatch, lambda: _grace_settings())
     evaluator = fixture["evaluator"]
     ctx = await evaluator._build_evaluation_context(
         now=datetime.fromtimestamp(fixture["clock"]["now"], tz=ZoneInfo("UTC")),
@@ -287,7 +289,7 @@ async def test_the_grace_counts_from_the_stored_arrival_when_the_clock_moved_bac
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     fixture = build_fixture(tmp_path, monkeypatch, make_rule(), armed=False)
-    monkeypatch.setattr("app.rule_evaluator.load_arrival_grace_settings", lambda: _grace_settings())
+    patch_arrival_grace_settings(monkeypatch, lambda: _grace_settings())
     evaluator = fixture["evaluator"]
     later = fixture["clock"]["now"] + 300.0
     save_last_arrival_at(fixture["db"], arrived_at=later)
@@ -320,10 +322,7 @@ async def test_a_zero_length_grace_is_off_even_with_a_stored_arrival(
 ) -> None:
     fixture = build_fixture(tmp_path, monkeypatch, make_rule(), armed=False)
     save_last_arrival_at(fixture["db"], arrived_at=fixture["clock"]["now"])
-    monkeypatch.setattr(
-        "app.rule_evaluator.load_arrival_grace_settings",
-        lambda: ArrivalGraceSettingsOut(enabled=True, grace_s=0.0),
-    )
+    patch_arrival_grace_settings(monkeypatch, lambda: ArrivalGraceSettingsOut(enabled=True, grace_s=0.0))
     assert fixture["evaluator"]._load_arrival_grace_until() is None
 
 
@@ -368,7 +367,7 @@ async def test_a_failure_to_read_the_grace_state_or_settings_fails_open(
     def _boom() -> object:
         raise RuntimeError("rules file unreadable")
 
-    monkeypatch.setattr("app.rule_evaluator.load_arrival_grace_settings", _boom)
+    patch_arrival_grace_settings(monkeypatch, _boom)
     assert evaluator._load_arrival_grace_until() is None
     ctx = await evaluator._build_evaluation_context(
         now=datetime.fromtimestamp(fixture["clock"]["now"], tz=ZoneInfo("UTC")),
@@ -379,3 +378,20 @@ async def test_a_failure_to_read_the_grace_state_or_settings_fails_open(
         now=fixture["clock"]["now"],
     )
     assert updated is ctx
+
+
+@pytest.mark.parametrize("group_type", ["all", "any"])
+def test_a_grace_held_check_inside_a_group_still_reports_the_grace(group_type: str) -> None:
+    """The group row carries the held child's detail, so the card shows the deadline and the skip reason."""
+    rule = _rule()
+    group = (
+        AllConditionsCondition(type="all", conditions=rule.conditions.all)
+        if group_type == "all"
+        else AnyConditionsCondition(type="any", conditions=rule.conditions.all)
+    )
+    nested = rule.model_copy(update={"conditions": RuleConditionsOut(all=[group])})
+    ctx = _ctx(since=_NOW.timestamp() - 2 * 3600.0, grace_until=_NOW.timestamp() + 1200.0)
+    result = evaluate_rule(nested, ctx)
+    assert result.all_met is False
+    assert "arrival grace until" in result.conditions[0].detail
+    assert arrival_grace_holds(result) is True

@@ -248,3 +248,9 @@ def place_user(fixture: dict[str, Any], *, lat: float, lon: float) -> None:
         ),
         retention=default_location_history_retention(),
     )
+
+
+def patch_arrival_grace_settings(monkeypatch: pytest.MonkeyPatch, loader: Any) -> None:
+    """Make ``loader`` the late-arrival grace settings for the evaluator and the shared grace loader."""
+    monkeypatch.setattr("app.rule_evaluator.load_arrival_grace_settings", loader)
+    monkeypatch.setattr("app.arrival_grace_store.load_arrival_grace_settings", loader)
