@@ -2246,7 +2246,7 @@ class RuleOut(BaseModel):
             "While the vacation-mode latch is armed, a rule with a turn-on, resume or open device action "
             "is skipped (``skipped reason=vacation_mode``) so nothing comes on in an empty house. "
             "Set true for a rule that must still run while away. Rules with only off-direction "
-            "actions, or none (alerts), always run."
+            "actions, or none (alerts), and ``dry_run`` rules always run."
         ),
     )
     schedule_cron: str | None = Field(
