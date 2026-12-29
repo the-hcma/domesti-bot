@@ -15,6 +15,8 @@ import pytest
 from app.api.schemas import (
     AfterSunsetCondition,
     AnyConditionsCondition,
+    DevicesAnyInStateForSCondition,
+    RuleConditionDeviceRefOut,
     RuleConditionsOut,
     RuleDeviceActionOut,
     RuleOut,
@@ -22,7 +24,7 @@ from app.api.schemas import (
     UsersInsideGeofenceCondition,
     VacationModeSettingsOut,
 )
-from app.device_enums import DeviceFamilyId, RuleDeviceActionType, RuleTrigger
+from app.device_enums import DeviceConditionState, DeviceFamilyId, RuleDeviceActionType, RuleTrigger
 from app.domesti_bot_cli import DeviceManagersState
 from app.kasa_device_manager import KasaDeviceManager
 from app.location_history_retention import default_location_history_retention
@@ -55,11 +57,24 @@ def _rule(
     run_during_vacation: bool = False,
     triggers: list[RuleTrigger] | None = None,
     with_action: bool = True,
+    dry_run: bool = False,
 ) -> RuleOut:
     return RuleOut(
         conditions=RuleConditionsOut(
             all=[
                 AfterSunsetCondition(type="after_sunset", offset_minutes=-25, window_end="midnight"),
+                *(
+                    [
+                        DevicesAnyInStateForSCondition(
+                            type="devices_any_in_state_for_s",
+                            devices=[RuleConditionDeviceRefOut(family_id=DeviceFamilyId.EP1, device_id="ep1-room")],
+                            min_duration_s=60,
+                            state=DeviceConditionState.CLEAR,
+                        ),
+                    ]
+                    if triggers == [RuleTrigger.DWELL_SATISFIED]
+                    else []
+                ),
                 AnyConditionsCondition(
                     type="any",
                     conditions=[
@@ -78,12 +93,13 @@ def _rule(
             if with_action
             else []
         ),
+        dry_run=dry_run,
         enabled=True,
         id="gated-rule",
         label="Gated rule",
         min_location_accuracy_m=50,
-        notification_emails=[],
-        notify_on_fire=False,
+        notification_emails=["ops@example.com"] if dry_run else [],
+        notify_on_fire=dry_run,
         run_during_vacation=run_during_vacation,
         triggers=triggers or [RuleTrigger.EDGE_TRUE],
     )
@@ -91,6 +107,7 @@ def _rule(
 
 def _kasa_mgr(devices: list[_FakeKasa]) -> KasaDeviceManager:
     mgr = KasaDeviceManager.__new__(KasaDeviceManager)
+    # The fake plug is not a kasa Device; the manager only needs the mapping and the methods the actions call.
     mgr._device_name_to_device = {device.preferred_label: device for device in devices}  # type: ignore[assignment]
     return mgr
 
@@ -218,10 +235,11 @@ def _arrive(fixture: dict[str, Any]) -> None:
         ({"run_during_vacation": True}, True, True, False),
         ({"action": RuleDeviceActionType.TURN_OFF}, True, True, False),
         ({"with_action": False}, True, True, False),
+        ({"dry_run": True}, True, True, False),
         ({}, False, True, False),
         ({}, True, False, False),
     ],
-    ids=["on-action-armed", "opted-in", "off-only", "alert-only", "disarmed", "feature-disabled"],
+    ids=["on-action-armed", "opted-in", "off-only", "alert-only", "dry-run", "disarmed", "feature-disabled"],
 )
 def test_skip_for_vacation_mode_matrix(
     tmp_path: Path,
@@ -256,7 +274,10 @@ async def test_armed_latch_keeps_a_scheduled_turn_on_rule_from_running(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The Dec 28 fan: a rule with no conditions that turns something on must not run while away."""
+    """The Dec 28 fan: a scheduled rule that turns something on must not run while away.
+
+    The test drives ``_execute_rule`` directly, so it checks the gate and the recorded status, not the conditions.
+    """
     rule = _rule(triggers=[RuleTrigger.SCHEDULED])
     fixture = _build(tmp_path, monkeypatch, rule, armed=True)
     evaluator = fixture["evaluator"]
@@ -285,3 +306,76 @@ async def test_arrival_disarms_the_latch_before_the_arrival_rule_is_judged(
     await fixture["evaluator"].on_location_update("henrique")
     assert load_vacation_mode_state(fixture["db"]).armed is False
     assert fixture["device"].calls == ["on"]
+
+
+@pytest.mark.asyncio
+async def test_held_dwell_rule_is_not_attempted_and_fires_after_the_latch_disarms(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A held dwell rule must not use up its debounce slot, or the same streak never fires after the return."""
+    rule = _rule(triggers=[RuleTrigger.DWELL_SATISFIED])
+    fixture = _build(tmp_path, monkeypatch, rule, armed=True)
+    evaluator = fixture["evaluator"]
+    monkeypatch.setattr("app.rule_evaluator.evaluate_rule", lambda *args, **kwargs: MagicMock(all_met=True))
+    ctx = await evaluator._build_evaluation_context(
+        now=datetime.fromtimestamp(fixture["clock"]["now"], tz=ZoneInfo("UTC")),
+    )
+    kwargs: dict[str, Any] = {
+        "rules": [rule],
+        "ctx": ctx,
+        "now_epoch": fixture["clock"]["now"],
+        "timezone": ZoneInfo("America/New_York"),
+    }
+    assert await evaluator._process_dwell_satisfied_rules({rule.id}, **kwargs) == set()
+    assert fixture["device"].calls == []
+    save_vacation_mode_state(fixture["db"], armed=False, far_since=None, near_since=None)
+    assert await evaluator._process_dwell_satisfied_rules({rule.id}, **kwargs) == {rule.id}
+    assert fixture["device"].calls == ["on"]
+
+
+def test_tick_defers_the_transition_email_until_asked(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``send_email=False`` persists the edge without mail; ``notify_vacation_transition`` sends it afterwards."""
+    from app import vacation_mode
+
+    sent: list[bool] = []
+    monkeypatch.setattr(
+        vacation_mode,
+        "send_vacation_mode_transition_email",
+        lambda *args, **kwargs: sent.append(kwargs["armed"]),
+    )
+    rule = _rule()
+    fixture = _build(tmp_path, monkeypatch, rule, armed=True)
+    _arrive(fixture)
+    settings = VacationModeSettingsOut(
+        enabled=True,
+        hysteresis_s=1800.0,
+        min_distance_m=80000.0,
+        notification_emails=["ops@example.com"],
+        notify_on_transition=True,
+        user_ids=["henrique"],
+    )
+
+    import asyncio
+
+    async def _tick(*, send_email: bool) -> vacation_mode.VacationModeTickResult | None:
+        ctx = await fixture["evaluator"]._build_evaluation_context(
+            now=datetime.fromtimestamp(fixture["clock"]["now"], tz=ZoneInfo("UTC")),
+        )
+        return vacation_mode.tick_vacation_mode(
+            fixture["db"],
+            ctx=ctx,
+            now=fixture["clock"]["now"],
+            settings=settings,
+            send_email=send_email,
+        )
+
+    result = asyncio.run(_tick(send_email=False))
+    assert result is not None
+    assert result.transitioned_to is False
+    assert sent == []
+    vacation_mode.notify_vacation_transition(fixture["db"], result=result, settings=settings)
+    assert sent == [False]

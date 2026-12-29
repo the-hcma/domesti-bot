@@ -180,7 +180,7 @@ from app.stale_device_display_name_email import maybe_send_stale_display_name_di
 from app.time_display import format_local_with_utc
 from app.together_tracker import TogetherKey, TogetherTracker, format_together_event
 from app.users_together import STATIONARY_REPORT_WINDOW_S, TogetherParams, UnknownReason
-from app.vacation_mode import tick_vacation_mode
+from app.vacation_mode import notify_vacation_transition, tick_vacation_mode
 from app.vacation_mode_store import load_vacation_mode_state
 from app.visitor_mode import restored_visitor_skip_actions, visitor_skip_status_detail
 from app.wifi_home_presence import (
@@ -368,6 +368,7 @@ class RuleEvaluator:
         self._scheduled_outside_dwell_consumed: dict[tuple[str, str, str], int] = {}
         self._stop = asyncio.Event()
         self._tick_task: asyncio.Task[None] | None = None
+        self._vacation_email_tasks: set[asyncio.Task[None]] = set()
         self._load_persisted_rule_state()
         self._seed_geofence_state()
         self._seed_scheduled_dwell_consumed_from_persisted_fire()
@@ -1960,11 +1961,12 @@ class RuleEvaluator:
         """Return whether the armed vacation latch keeps ``rule`` from firing, and record why.
 
         Only a rule with a turn-on, resume or open device action is held (an alert rule, or one that only turns
-        things off, still runs), and a rule with ``run_during_vacation`` is never held. Nothing about the rule's
+        things off, still runs), a dry run changes no device and is never held, and a rule with
+        ``run_during_vacation`` is never held. Nothing about the rule's
         cooldown or daily cap is consumed, so it fires normally once the latch disarms. A failure to read the
         latch or its settings fails open (the rule runs) and is logged.
         """
-        if rule.run_during_vacation or self._cache_path is None:
+        if rule.run_during_vacation or rule.dry_run or self._cache_path is None:
             return False
         if not any(action.action.direction() == RuleActionDirection.ON for action in rule.device_actions):
             return False
@@ -2039,11 +2041,14 @@ class RuleEvaluator:
         ctx: RuleEvaluationContext,
         *,
         now: float,
+        defer_email: bool = False,
     ) -> None:
         """Advance the vacation-mode latch from periodic and location ticks.
 
         Runs the tick (including possible SMTP) via ``asyncio.to_thread`` so a
-        slow mail server does not block the evaluator event loop.
+        slow mail server does not block the evaluator event loop. With ``defer_email`` the transition mail is
+        sent from a background task instead, so a caller that must act on the new latch state right away (the
+        arrival rules) never waits for SMTP.
         """
         cache_path = self._cache_path
         if cache_path is None:
@@ -2054,15 +2059,23 @@ class RuleEvaluator:
             _LOGGER.exception("[vacation] failed to load vacation_mode settings")
             return
         try:
-            await asyncio.to_thread(
+            result = await asyncio.to_thread(
                 tick_vacation_mode,
                 cache_path,
                 ctx=ctx,
                 now=now,
                 settings=settings,
+                send_email=not defer_email,
             )
         except Exception:
             _LOGGER.exception("[vacation] latch tick failed")
+            return
+        if defer_email and result is not None and result.transitioned_to is not None:
+            email_task = asyncio.create_task(
+                asyncio.to_thread(notify_vacation_transition, cache_path, result=result, settings=settings),
+            )
+            self._vacation_email_tasks.add(email_task)
+            email_task.add_done_callback(self._vacation_email_tasks.discard)
 
     def _track_togetherness(
         self,
@@ -2284,8 +2297,9 @@ class RuleEvaluator:
         ctx = await self._build_evaluation_context(
             now=datetime.fromtimestamp(self._now_fn(), tz=UTC),
         )
-        # Advance the latch first: an arrival disarms it, and the arrival rules fired below must see it off.
-        await self._tick_vacation_mode(ctx, now=now)
+        # Advance the latch first: an arrival disarms it, and the arrival rules fired below must see it off. The
+        # transition mail goes out from a background task so SMTP never delays those rules.
+        await self._tick_vacation_mode(ctx, now=now, defer_email=True)
         self._track_togetherness(user_id, rules, ctx)
         deferred_fired_rule_ids = await self._attempt_deferred_accuracy_edge_fires(
             rules=rules,
@@ -2415,7 +2429,6 @@ class RuleEvaluator:
             now=now,
         )
         await self._maybe_process_dwell_satisfied(user_id)
-        await self._tick_vacation_mode(ctx, now=now)
         self._last_run_at = now
         self._next_sun_check_at = self._last_run_at + _RULE_EVALUATOR_MAX_IDLE_S
 
@@ -3170,6 +3183,9 @@ class RuleEvaluator:
                     detail=cooldown_detail,
                 )
                 self._record_rule_skipped(rule.id, detail=cooldown_detail, reason="cooldown")
+                continue
+            if self._skip_for_vacation_mode(rule, log_user_ids=log_user_ids):
+                # Not attempted: the debounce slot stays clear, so the same streak fires once the latch disarms.
                 continue
             timing = None if timing_by_rule_id is None else timing_by_rule_id.get(rule.id)
             noticed_at = now_epoch if timing is None else timing[0]

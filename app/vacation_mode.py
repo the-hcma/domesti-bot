@@ -28,7 +28,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from html import escape
 from pathlib import Path
@@ -91,6 +91,8 @@ class VacationModeTickResult:
     near_since: float | None
     transitioned_to: bool | None
     """``True`` arm edge, ``False`` disarm edge, ``None`` no edge."""
+    fail_safe_disarm: bool = False
+    """True when the disarm came from a missing home geofence, not from an arrival."""
 
 
 def build_vacation_mode_anomaly_bodies(
@@ -522,16 +524,61 @@ def send_vacation_mode_transition_email(
     return True
 
 
+def notify_vacation_transition(
+    cache_path: Path,
+    *,
+    result: VacationModeTickResult,
+    settings: VacationModeSettingsOut,
+) -> None:
+    """Email the arm or disarm edge of ``result`` (a no-op without one) the way the latch tick does."""
+    if result.transitioned_to is None:
+        return
+    # Fail-safe disarm is not a home arrival — do not send the usual
+    # "entered the home geofence" transition body.
+    if result.fail_safe_disarm:
+        _LOGGER.info(
+            "[vacation] transition email skipped — fail-safe disarm (no home geofence)",
+        )
+    elif settings.notify_on_transition:
+        try:
+            send_vacation_mode_transition_email(
+                cache_path,
+                armed=result.transitioned_to,
+                settings=settings,
+                source=VacationEmailSource.LATCH,
+            )
+        except Exception as exc:
+            operator_alert_store.record_smtp_notification_failure(
+                message=(
+                    "Vacation mode transition email failed after latch update "
+                    f"(armed={result.transitioned_to}): {exc}"
+                ),
+                reason_code="vacation_transition_email_failed",
+            )
+            _LOGGER.exception(
+                "[vacation] transition email raised after latch update armed=%s",
+                result.transitioned_to,
+            )
+    else:
+        _LOGGER.info(
+            "[vacation] transition email skipped — notify_on_transition=false armed=%s",
+            result.transitioned_to,
+        )
+
+
 def tick_vacation_mode(
     cache_path: Path,
     *,
     ctx: RuleEvaluationContext,
     now: float,
     settings: VacationModeSettingsOut,
+    send_email: bool = True,
 ) -> VacationModeTickResult | None:
     """Evaluate, persist, and email vacation-mode edges when enabled.
 
-    Returns ``None`` when vacation mode is disabled (latch untouched).
+    Returns ``None`` when vacation mode is disabled (latch untouched). With ``send_email`` false the edge is
+    persisted but no mail is sent; the caller sends it later with :func:`notify_vacation_transition`, so a slow
+    mail server cannot hold up what must happen right after the latch changes.
     """
     if not settings.enabled:
         return None
@@ -603,6 +650,7 @@ def tick_vacation_mode(
             far_since=result.far_since,
             near_since=result.near_since,
         )
+    result = replace(result, fail_safe_disarm=fail_safe_disarm)
     if result.transitioned_to is not None:
         _LOGGER.info(
             "[vacation] mode %s (hysteresis_s=%s min_distance_m=%s user_ids=%s)",
@@ -611,37 +659,8 @@ def tick_vacation_mode(
             settings.min_distance_m,
             ",".join(settings.user_ids),
         )
-        # Fail-safe disarm is not a home arrival — do not send the usual
-        # "entered the home geofence" transition body.
-        if fail_safe_disarm:
-            _LOGGER.info(
-                "[vacation] transition email skipped — fail-safe disarm (no home geofence)",
-            )
-        elif settings.notify_on_transition:
-            try:
-                send_vacation_mode_transition_email(
-                    cache_path,
-                    armed=result.transitioned_to,
-                    settings=settings,
-                    source=VacationEmailSource.LATCH,
-                )
-            except Exception as exc:
-                operator_alert_store.record_smtp_notification_failure(
-                    message=(
-                        "Vacation mode transition email failed after latch update "
-                        f"(armed={result.transitioned_to}): {exc}"
-                    ),
-                    reason_code="vacation_transition_email_failed",
-                )
-                _LOGGER.exception(
-                    "[vacation] transition email raised after latch update armed=%s",
-                    result.transitioned_to,
-                )
-        else:
-            _LOGGER.info(
-                "[vacation] transition email skipped — notify_on_transition=false armed=%s",
-                result.transitioned_to,
-            )
+        if send_email:
+            notify_vacation_transition(cache_path, result=result, settings=settings)
     return result
 
 
