@@ -550,8 +550,7 @@ def notify_vacation_transition(
         except Exception as exc:
             operator_alert_store.record_smtp_notification_failure(
                 message=(
-                    "Vacation mode transition email failed after latch update "
-                    f"(armed={result.transitioned_to}): {exc}"
+                    f"Vacation mode transition email failed after latch update (armed={result.transitioned_to}): {exc}"
                 ),
                 reason_code="vacation_transition_email_failed",
             )

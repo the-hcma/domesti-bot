@@ -32,6 +32,7 @@ from app.api.schemas import (
     UsersOutsideGeofenceCondition,
     UsersOutsideGeofenceForSCondition,
     UsersTogetherCondition,
+    VacationModeSettingsOut,
     normalized_rule_notification_emails,
 )
 from app.astronomical_phrasing import (
@@ -180,7 +181,7 @@ from app.stale_device_display_name_email import maybe_send_stale_display_name_di
 from app.time_display import format_local_with_utc
 from app.together_tracker import TogetherKey, TogetherTracker, format_together_event
 from app.users_together import STATIONARY_REPORT_WINDOW_S, TogetherParams, UnknownReason
-from app.vacation_mode import notify_vacation_transition, tick_vacation_mode
+from app.vacation_mode import VacationModeTickResult, notify_vacation_transition, tick_vacation_mode
 from app.vacation_mode_store import load_vacation_mode_state
 from app.visitor_mode import restored_visitor_skip_actions, visitor_skip_status_detail
 from app.wifi_home_presence import (
@@ -197,6 +198,8 @@ RULE_DWELL_STREAK_RESET_LOG = "[rules] dwell-streak-reset family_id=%s device_id
 RULE_SKIP_REASON_MANUAL_OFF_HOLD = "held_off_manual_off"
 # Skip reason recorded when the vacation-mode latch is armed and a rule would turn something on.
 RULE_SKIP_REASON_VACATION_MODE = "vacation_mode"
+# How long close() waits for a deferred vacation transition mail that is still being sent.
+_VACATION_EMAIL_CLOSE_WAIT_S = 10.0
 # Minimum gap before retrying a held-off notice whose send failed, so an SMTP
 # outage does not stall evaluation with a blocked send on every trigger.
 _HELD_OFF_RETRY_AFTER_S = 300.0
@@ -391,6 +394,9 @@ class RuleEvaluator:
             with contextlib.suppress(asyncio.CancelledError):
                 await self._tick_task
         self._tick_task = None
+        if self._vacation_email_tasks:
+            # A mail already handed to a worker thread cannot be cancelled; give it a bounded moment to finish.
+            await asyncio.wait(set(self._vacation_email_tasks), timeout=_VACATION_EMAIL_CLOSE_WAIT_S)
 
     def deferred_accuracy_edge_snapshots_for_user(
         self,
@@ -2036,6 +2042,18 @@ class RuleEvaluator:
         for rule_id in stale_rule_ids:
             self._cancel_deferred_device_actions_for_rule(rule_id)
 
+    async def _send_vacation_transition_email(
+        self,
+        cache_path: Path,
+        result: VacationModeTickResult,
+        settings: VacationModeSettingsOut,
+    ) -> None:
+        """Send a deferred latch transition mail in a worker thread; never raises."""
+        try:
+            await asyncio.to_thread(notify_vacation_transition, cache_path, result=result, settings=settings)
+        except Exception:
+            _LOGGER.exception("[vacation] deferred transition email failed armed=%s", result.transitioned_to)
+
     async def _tick_vacation_mode(
         self,
         ctx: RuleEvaluationContext,
@@ -2071,9 +2089,7 @@ class RuleEvaluator:
             _LOGGER.exception("[vacation] latch tick failed")
             return
         if defer_email and result is not None and result.transitioned_to is not None:
-            email_task = asyncio.create_task(
-                asyncio.to_thread(notify_vacation_transition, cache_path, result=result, settings=settings),
-            )
+            email_task = asyncio.create_task(self._send_vacation_transition_email(cache_path, result, settings))
             self._vacation_email_tasks.add(email_task)
             email_task.add_done_callback(self._vacation_email_tasks.discard)
 

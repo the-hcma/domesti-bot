@@ -379,3 +379,36 @@ def test_tick_defers_the_transition_email_until_asked(
     assert sent == []
     vacation_mode.notify_vacation_transition(fixture["db"], result=result, settings=settings)
     assert sent == [False]
+
+
+@pytest.mark.asyncio
+async def test_arrival_sends_the_disarm_mail_from_a_background_task_and_close_waits_for_it(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An arrival through ``on_location_update`` runs the arrival rule and still sends the disarm mail."""
+    from app import vacation_mode
+
+    sent: list[bool] = []
+    monkeypatch.setattr(
+        vacation_mode,
+        "send_vacation_mode_transition_email",
+        lambda *args, **kwargs: sent.append(kwargs["armed"]),
+    )
+    rule = _rule()
+    fixture = _build(tmp_path, monkeypatch, rule, armed=True)
+    settings = VacationModeSettingsOut(
+        enabled=True,
+        hysteresis_s=1800.0,
+        min_distance_m=80000.0,
+        notification_emails=["ops@example.com"],
+        notify_on_transition=True,
+        user_ids=["henrique"],
+    )
+    monkeypatch.setattr("app.rule_evaluator.load_vacation_mode_settings", lambda: settings)
+    _arrive(fixture)
+    evaluator = fixture["evaluator"]
+    await evaluator.on_location_update("henrique")
+    await evaluator.close()
+    assert fixture["device"].calls == ["on"]
+    assert sent == [False]
