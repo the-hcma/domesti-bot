@@ -70,6 +70,7 @@ from app.device_enums import (
     DeviceConditionState,
     DeviceFamilyId,
     Ep1ReadingMetric,
+    RuleActionDirection,
     RuleActionSkipReason,
     RuleEvaluationCause,
     RuleEvaluationOutcome,
@@ -180,6 +181,7 @@ from app.time_display import format_local_with_utc
 from app.together_tracker import TogetherKey, TogetherTracker, format_together_event
 from app.users_together import STATIONARY_REPORT_WINDOW_S, TogetherParams, UnknownReason
 from app.vacation_mode import tick_vacation_mode
+from app.vacation_mode_store import load_vacation_mode_state
 from app.visitor_mode import restored_visitor_skip_actions, visitor_skip_status_detail
 from app.wifi_home_presence import (
     history_row_geofence_inside,
@@ -193,6 +195,8 @@ RULE_DWELL_STREAK_LOG = "[rules] dwell-streak family_id=%s device_id=%s state=%s
 RULE_DWELL_STREAK_RESET_LOG = "[rules] dwell-streak-reset family_id=%s device_id=%s prior_state=%s reason=%s"
 # Skip reason logged when only a device_not_manually_off_within hold blocks a rule.
 RULE_SKIP_REASON_MANUAL_OFF_HOLD = "held_off_manual_off"
+# Skip reason recorded when the vacation-mode latch is armed and a rule would turn something on.
+RULE_SKIP_REASON_VACATION_MODE = "vacation_mode"
 # Minimum gap before retrying a held-off notice whose send failed, so an SMTP
 # outage does not stall evaluation with a blocked send on every trigger.
 _HELD_OFF_RETRY_AFTER_S = 300.0
@@ -1536,6 +1540,8 @@ class RuleEvaluator:
         transitions: dict[str, GeofenceTransition],
         trigger_device_display: str | None = None,
     ) -> None:
+        if self._skip_for_vacation_mode(rule, log_user_ids=log_user_ids):
+            return
         runtime = self._rule_state.setdefault(rule.id, _RuleRuntimeState())
         started = time.monotonic()
         errors: list[str] = []
@@ -1950,6 +1956,31 @@ class RuleEvaluator:
             # deferred-action drain after the actions already ran and before their rows are deleted.
             _LOGGER.exception("[rules] could not store visitor-mode skip status rule_id=%s", rule_id)
 
+    def _skip_for_vacation_mode(self, rule: RuleOut, *, log_user_ids: str) -> bool:
+        """Return whether the armed vacation latch keeps ``rule`` from firing, and record why.
+
+        Only a rule with a turn-on, resume or open device action is held (an alert rule, or one that only turns
+        things off, still runs), and a rule with ``run_during_vacation`` is never held. Nothing about the rule's
+        cooldown or daily cap is consumed, so it fires normally once the latch disarms. A failure to read the
+        latch or its settings fails open (the rule runs) and is logged.
+        """
+        if rule.run_during_vacation or self._cache_path is None:
+            return False
+        if not any(action.action.direction() == RuleActionDirection.ON for action in rule.device_actions):
+            return False
+        try:
+            if not load_vacation_mode_settings().enabled:
+                return False
+            if not load_vacation_mode_state(self._cache_path).armed:
+                return False
+        except Exception:
+            _LOGGER.exception("[vacation] could not read the latch; running rule_id=%s as usual", rule.id)
+            return False
+        detail = "Vacation mode is on; set run_during_vacation on the rule to run it while away"
+        _log_rule_skipped(rule.id, log_user_ids, reason=RULE_SKIP_REASON_VACATION_MODE, detail=detail)
+        self._record_rule_skipped(rule.id, detail=detail, reason=RULE_SKIP_REASON_VACATION_MODE)
+        return True
+
     def _record_rule_evaluation(
         self,
         rule_id: str,
@@ -2253,6 +2284,8 @@ class RuleEvaluator:
         ctx = await self._build_evaluation_context(
             now=datetime.fromtimestamp(self._now_fn(), tz=UTC),
         )
+        # Advance the latch first: an arrival disarms it, and the arrival rules fired below must see it off.
+        await self._tick_vacation_mode(ctx, now=now)
         self._track_togetherness(user_id, rules, ctx)
         deferred_fired_rule_ids = await self._attempt_deferred_accuracy_edge_fires(
             rules=rules,

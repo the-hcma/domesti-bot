@@ -209,6 +209,9 @@ export function mountRuleInspectorPanel(
       "Yes (skip UI/rule-attributed bool wakes)",
     );
   }
+  if (rule.run_during_vacation === true) {
+    appendDefinitionRow(meta, "Runs during vacation mode", "Yes (not held while away)");
+  }
   appendDefinitionRow(meta, "Cooldown", `${rule.cooldown_s} s`);
   appendDefinitionRow(
     meta,
