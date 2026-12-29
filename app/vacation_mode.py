@@ -28,12 +28,13 @@ from __future__ import annotations
 import logging
 import threading
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from html import escape
 from pathlib import Path
 
-from app.api.schemas import VacationModeSettingsOut, normalized_vacation_notification_emails
+from app.api.schemas import UserLocationOut, VacationModeSettingsOut, normalized_vacation_notification_emails
 from app.automation_rules_loader import (
     load_settings_location,
     load_vacation_mode_settings,
@@ -56,7 +57,7 @@ from app.outbound_email import (
     provenance_footer,
     record_outbound_smtp_failure,
 )
-from app.presence_store import _haversine_m, list_user_locations
+from app.presence_store import UserLocationRecord, _haversine_m, list_user_locations
 from app.rule_conditions import (
     RuleEvaluationContext,
     users_any_inside_home_geofence,
@@ -665,7 +666,13 @@ def tick_vacation_mode(
         # The mail is sent later, after other work; record where everyone was when the latch changed.
         result = replace(
             result,
-            observed_facts=tuple(_vacation_observed_distance_facts(cache_path=cache_path, user_ids=settings.user_ids)),
+            observed_facts=tuple(
+                _vacation_observed_distance_facts(
+                    cache_path=cache_path,
+                    user_ids=settings.user_ids,
+                    locations=ctx.user_locations,
+                ),
+            ),
         )
     if result.transitioned_to is not None:
         _LOGGER.info(
@@ -854,8 +861,12 @@ def _vacation_observed_distance_facts(
     *,
     cache_path: Path | None,
     user_ids: list[str],
+    locations: Mapping[str, UserLocationOut | UserLocationRecord] | None = None,
 ) -> list[str]:
-    """Return per-user observed distance-from-home lines when locations are known."""
+    """Return per-user observed distance-from-home lines when locations are known.
+
+    ``locations`` is the snapshot the latch decision used; without it the stored locations are read now.
+    """
     if cache_path is None:
         return []
     try:
@@ -868,19 +879,23 @@ def _vacation_observed_distance_facts(
         return []
     if home is None:
         return []
-    try:
-        locations = list_user_locations(cache_path)
-    except Exception:
-        _LOGGER.exception(
-            "[vacation] failed to load user locations for observed-distance email facts",
-        )
-        return []
+    known: Mapping[str, UserLocationOut | UserLocationRecord]
+    if locations is not None:
+        known = locations
+    else:
+        try:
+            known = list_user_locations(cache_path)
+        except Exception:
+            _LOGGER.exception(
+                "[vacation] failed to load user locations for observed-distance email facts",
+            )
+            return []
     lines: list[str] = []
     for user_id in user_ids:
         cleaned = user_id.strip()
         if cleaned == "":
             continue
-        row = locations.get(cleaned)
+        row = known.get(cleaned)
         if row is None:
             lines.append(f"Observed distance ({cleaned}): unknown (no last location)")
             continue

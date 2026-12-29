@@ -11,6 +11,7 @@ from zoneinfo import ZoneInfo
 import pytest
 from vacation_gate_support import build_fixture, make_rule
 
+from app.api.schemas import VacationModeSettingsOut
 from app.device_enums import RuleDeviceActionType, RuleTrigger
 from app.rule_evaluator import RULE_SKIP_REASON_VACATION_MODE, GeofenceTransition
 from app.vacation_mode_store import load_vacation_mode_state, save_vacation_mode_state
@@ -199,3 +200,19 @@ async def test_dwell_rule_is_judged_once_so_an_executed_rule_is_the_one_marked_a
     assert attempted == {rule.id}
     assert fixture["device"].calls == ["on"]
     assert len(reads) == 1
+
+
+def test_armed_latch_with_no_users_does_not_hold_rules(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With no configured users the tick does not maintain the latch, so the gate must not hold rules forever."""
+    rule = make_rule()
+    fixture = build_fixture(tmp_path, monkeypatch, rule, armed=True)
+    evaluator = fixture["evaluator"]
+    assert evaluator._skip_for_vacation_mode(rule, log_user_ids="henrique")
+    monkeypatch.setattr(
+        "app.rule_evaluator.load_vacation_mode_settings",
+        lambda: VacationModeSettingsOut(enabled=True, user_ids=[]),
+    )
+    assert not evaluator._skip_for_vacation_mode(rule, log_user_ids="henrique")

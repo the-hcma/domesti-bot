@@ -2043,7 +2043,9 @@ class RuleEvaluator:
             # (the rare case) pays for it.
             if not load_vacation_mode_state(self._cache_path).armed:
                 return False
-            if not load_vacation_mode_settings().enabled:
+            vacation_settings = load_vacation_mode_settings()
+            # With no users the tick does not maintain the latch, so an armed latch would hold rules forever.
+            if not vacation_settings.enabled or not vacation_settings.user_ids:
                 return False
             if transitions and self._woken_by_home_arrival(rule, edge_user_id=edge_user_id, transitions=transitions):
                 return False
@@ -2170,7 +2172,10 @@ class RuleEvaluator:
         except asyncio.CancelledError:
             # The worker still writes the latch; wait for that write before letting the cancellation go on, so a
             # newer update cannot be overwritten by this older tick after it released the lock.
-            await asyncio.wait({ticked})
+            # Bounded, so a tick queued behind a slow writer cannot hold up shutdown past the drain window.
+            _, still_pending = await asyncio.wait({ticked}, timeout=_VACATION_EMAIL_CLOSE_WAIT_S)
+            if still_pending:
+                _LOGGER.warning("[vacation] the latch write was still running after the caller was cancelled")
             raise
 
     async def _tick_then_email(

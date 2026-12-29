@@ -277,3 +277,59 @@ async def test_cancelled_caller_does_not_hang_when_the_tick_task_never_starts(
     caller.cancel()
     with pytest.raises(asyncio.CancelledError):
         await asyncio.wait_for(caller, timeout=5.0)
+
+
+@pytest.mark.asyncio
+async def test_cancelled_caller_stops_waiting_for_a_stuck_latch_write(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A tick stuck behind a slow writer cannot delay a cancelled caller past the drain window."""
+    rule = make_rule()
+    fixture = build_fixture(tmp_path, monkeypatch, rule, armed=True)
+    evaluator = fixture["evaluator"]
+    started = threading.Event()
+    release = threading.Event()
+
+    def _stuck_tick(*args: object, **kwargs: object) -> None:
+        started.set()
+        release.wait(timeout=10.0)
+
+    monkeypatch.setattr("app.rule_evaluator.tick_vacation_mode", _stuck_tick)
+    monkeypatch.setattr("app.rule_evaluator._VACATION_EMAIL_CLOSE_WAIT_S", 0.2)
+    ctx = await evaluator._build_evaluation_context(
+        now=datetime.fromtimestamp(fixture["clock"]["now"], tz=ZoneInfo("UTC")),
+    )
+    caller = asyncio.create_task(evaluator._tick_vacation_mode(ctx, now=fixture["clock"]["now"], defer_email=True))
+    try:
+        assert await asyncio.to_thread(started.wait, 5.0)
+        caller.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(caller, timeout=3.0)
+    finally:
+        release.set()
+    await evaluator.close()
+
+
+def test_mail_facts_use_the_locations_the_latch_decision_used(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A newer fix stored after the decision must not change the distances the mail reports."""
+    rule = make_rule()
+    fixture = build_fixture(tmp_path, monkeypatch, rule, armed=True)
+    arrive(fixture)
+    ctx = asyncio.run(
+        fixture["evaluator"]._build_evaluation_context(
+            now=datetime.fromtimestamp(fixture["clock"]["now"], tz=ZoneInfo("UTC")),
+        ),
+    )
+    place_user(fixture, lat=44.0, lon=-73.0)
+    from_snapshot = vacation_mode._vacation_observed_distance_facts(
+        cache_path=fixture["db"],
+        user_ids=["henrique"],
+        locations=ctx.user_locations,
+    )
+    from_database = vacation_mode._vacation_observed_distance_facts(cache_path=fixture["db"], user_ids=["henrique"])
+    assert from_snapshot
+    assert from_snapshot != from_database
