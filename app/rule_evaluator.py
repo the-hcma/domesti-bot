@@ -1881,32 +1881,36 @@ class RuleEvaluator:
                 break
             except TimeoutError:
                 pass
-            self._last_run_at = self._now_fn()
-            self._next_sun_check_at = self._last_run_at + _RULE_EVALUATOR_MAX_IDLE_S
-            try:
-                async with self._process_lock:
-                    self._prune_stale_deferred_device_actions()
-                    await self._flush_ready_pending_fire_notifications()
-                    self._refresh_astronomical_schedules_for_new_day()
-                    self._refresh_local_time_window_schedules_for_new_day()
-                    self._refresh_after_local_time_schedules_for_new_day()
-                    timezone = ZoneInfo(load_settings_location().timezone)
-                    ctx = await self._build_evaluation_context(
-                        now=datetime.fromtimestamp(self._now_fn(), tz=timezone),
-                    )
-                    # Advance the latch before any rule is judged, so a due turn-on neither runs just before the
-                    # latch arms nor is held by a stale armed row after someone is back. The mail goes out from a
-                    # background task, so SMTP never holds this lock.
-                    await self._tick_vacation_mode(ctx, now=self._now_fn(), defer_email=True)
-                    await self._evaluate_scheduled_rules()
-                    self._sync_all_device_dwell_streaks(ctx, self._now_fn())
-                    await self._maybe_process_device_dwell_satisfied()
-                    await self._maybe_request_locations_for_deferred_edges()
-                await self._maybe_send_stale_display_name_digest()
-            except asyncio.CancelledError:
-                raise
-            except Exception:
-                _LOGGER.exception("[rules] scheduled rule tick failed")
+            await self._run_periodic_pass()
+
+    async def _run_periodic_pass(self) -> None:
+        """Run one periodic pass: advance the vacation latch, then judge scheduled and dwell rules."""
+        self._last_run_at = self._now_fn()
+        self._next_sun_check_at = self._last_run_at + _RULE_EVALUATOR_MAX_IDLE_S
+        try:
+            async with self._process_lock:
+                self._prune_stale_deferred_device_actions()
+                await self._flush_ready_pending_fire_notifications()
+                self._refresh_astronomical_schedules_for_new_day()
+                self._refresh_local_time_window_schedules_for_new_day()
+                self._refresh_after_local_time_schedules_for_new_day()
+                timezone = ZoneInfo(load_settings_location().timezone)
+                ctx = await self._build_evaluation_context(
+                    now=datetime.fromtimestamp(self._now_fn(), tz=timezone),
+                )
+                # Advance the latch before any rule is judged, so a due turn-on neither runs just before the
+                # latch arms nor is held by a stale armed row after someone is back. The mail goes out from a
+                # background task, so SMTP never holds this lock.
+                await self._tick_vacation_mode(ctx, now=self._now_fn(), defer_email=True)
+                await self._evaluate_scheduled_rules()
+                self._sync_all_device_dwell_streaks(ctx, self._now_fn())
+                await self._maybe_process_device_dwell_satisfied()
+                await self._maybe_request_locations_for_deferred_edges()
+            await self._maybe_send_stale_display_name_digest()
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            _LOGGER.exception("[rules] scheduled rule tick failed")
 
     def _persist_rule_state(self, rule_id: str) -> None:
         cache_path = self._cache_path
